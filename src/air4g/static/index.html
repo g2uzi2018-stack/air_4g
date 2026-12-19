@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Air780E 4G AI Gateway Console</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #131a2e;
+    --border: #23304f;
+    --text: #e6edf7;
+    --muted: #8ea0c0;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  h1 { font-size: 1.25rem; margin: 0; display: flex; align-items: center; gap: 10px; }
+  .badge {
+    font-size: 0.75rem;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: #1e293b;
+    border: 1px solid var(--border);
+  }
+  .badge.ok { color: var(--ok); border-color: #166534; }
+  .badge.err { color: var(--err); border-color: #991b1b; }
+  .badge.warn { color: var(--warn); border-color: #92400e; }
+  .alert {
+    display: none;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fcd34d;
+    font-size: 0.86rem;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  .card h3 {
+    margin: 0 0 8px 0;
+    font-size: 0.82rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+  .kv { font-size: 0.86rem; margin: 4px 0; display: flex; justify-content: space-between; gap: 8px; }
+  .kv span:last-child { font-family: ui-monospace, Consolas, monospace; text-align: right; word-break: break-all; }
+  .main-cols {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 16px;
+  }
+  @media (max-width: 960px) { .main-cols { grid-template-columns: 1fr; } }
+  input, textarea, select, button {
+    font: inherit;
+    color: var(--text);
+    background: #0d1426;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 10px;
+  }
+  button {
+    cursor: pointer;
+    background: #1d4ed8;
+    border-color: #2563eb;
+    font-weight: 500;
+  }
+  button.secondary { background: #1e293b; border-color: var(--border); }
+  button:hover { opacity: 0.92; }
+  .row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .sms-list, .event-list {
+    max-height: 430px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sms-item {
+    padding: 10px;
+    border-radius: 8px;
+    background: #0d1426;
+    border: 1px solid var(--border);
+    font-size: 0.88rem;
+  }
+  .sms-item.outbound { border-left: 3px solid var(--accent); }
+  .sms-item.inbound { border-left: 3px solid var(--ok); }
+  .sms-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.76rem;
+    color: var(--muted);
+    margin-bottom: 5px;
+    gap: 8px;
+  }
+  .sms-text { white-space: pre-wrap; word-break: break-word; }
+  pre.out {
+    background: #090d19;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    font-size: 0.8rem;
+    max-height: 210px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    <span>Air780E 4G AI Gateway</span>
+    <span id="connBadge" class="badge">检测中...</span>
+    <span id="sseBadge" class="badge">SSE 连接中</span>
+  </h1>
+  <div class="row" style="margin:0">
+    <button class="secondary" id="btnRefresh">刷新状态</button>
+    <button class="secondary" id="btnSyncSim">立即收割 SIM 短信</button>
+    <a href="/docs" target="_blank" style="color:var(--accent);font-size:0.86rem;align-self:center;text-decoration:none">OpenAPI /docs ↗</a>
+  </div>
+</header>
+
+<div id="hijackAlert" class="alert"></div>
+
+<section class="grid">
+  <div class="card">
+    <h3>模组与硬件</h3>
+    <div class="kv"><span>型号 / 固件</span><span id="vModel">-</span></div>
+    <div class="kv"><span>串口 / 代次</span><span id="vPort">-</span></div>
+    <div class="kv"><span>IMEI</span><span id="vImei">-</span></div>
+    <div class="kv"><span>芯片温度 / 电压</span><span id="vSensor">-</span></div>
+  </div>
+  <div class="card">
+    <h3>SIM 卡与运营商</h3>
+    <div class="kv"><span>运营商</span><span id="vCarrier">-</span></div>
+    <div class="kv"><span>注册状态</span><span id="vReg">-</span></div>
+    <div class="kv"><span>IMSI</span><span id="vImsi">-</span></div>
+    <div class="kv"><span>ICCID</span><span id="vIccid">-</span></div>
+  </div>
+  <div class="card">
+    <h3>射频与服务小区</h3>
+    <div class="kv"><span>CSQ / RSSI</span><span id="vCsq">-</span></div>
+    <div class="kv"><span>RSRP / RSRQ</span><span id="vRsrp">-</span></div>
+    <div class="kv"><span>EARFCN / PCI</span><span id="vPci">-</span></div>
+    <div class="kv"><span>CellID / TAC</span><span id="vCell">-</span></div>
+  </div>
+  <div class="card">
+    <h3>数据承载与存储</h3>
+    <div class="kv"><span>PDP IPv4</span><span id="vIpv4">-</span></div>
+    <div class="kv"><span>RNDIS 状态</span><span id="vRndis">-</span></div>
+    <div class="kv"><span>SIM 槽位 / 模块槽位</span><span id="vSimSlots">-</span></div>
+    <div class="kv"><span>本地库短信 (未读)</span><span id="vDbSms">-</span></div>
+  </div>
+</section>
+
+<section class="main-cols">
+  <div class="card">
+    <h3>短信中心 (SQLite 持久化 + PDU/UDH 重组 + OTP 提取)</h3>
+    <div class="row">
+      <input id="smsTo" placeholder="收件号码 (如 10086)" style="width:170px">
+      <input id="smsText" placeholder="输入短信内容 (支持中英文及超长短信自动分片)" style="flex:1">
+      <button id="btnSendSms">发送短信</button>
+    </div>
+    <div class="row">
+      <input id="smsSearch" placeholder="搜索号码 / 正文 / 验证码..." style="flex:1">
+      <button class="secondary" id="btnSearchSms">筛选</button>
+      <button class="secondary" id="btnMarkAllRead">全部标为已读</button>
+    </div>
+    <div id="smsList" class="sms-list"></div>
+  </div>
+
+  <div style="display:flex;flex-direction:column;gap:16px">
+    <div class="card">
+      <h3>4G 专属工具 (基站定位 / 蜂窝网络诊断)</h3>
+      <div class="row">
+        <button id="btnLocate">📍 基站定位 (LBS)</button>
+        <input id="diagTarget" value="223.5.5.5" placeholder="域名或 IP / URL" style="flex:1">
+      </div>
+      <div class="row">
+        <button class="secondary" id="btnPing">4G Ping</button>
+        <button class="secondary" id="btnDns">4G DNS 解析</button>
+        <button class="secondary" id="btnHttp">4G HTTP GET</button>
+      </div>
+      <pre id="toolOut" class="out">点击上方按钮通过 4G 模块执行定位或蜂窝链路诊断...</pre>
+    </div>
+
+    <div class="card">
+      <h3>实时事件流 (SSE)</h3>
+      <div id="eventList" class="event-list"></div>
+    </div>
+  </div>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const setText = (id, val) => { $(id).textContent = (val === null || val === undefined || val === "") ? "-" : String(val); };
+
+function getApiToken() {
+  return sessionStorage.getItem("air4g_token") || "";
+}
+
+function saveApiToken(tok) {
+  const clean = (tok || "").trim();
+  sessionStorage.setItem("air4g_token", clean);
+  // Authenticate EventSource via SameSite=Strict cookie so API tokens NEVER appear in URL query logs!
+  document.cookie = `air4g_token=${encodeURIComponent(clean)}; SameSite=Strict; Path=/`;
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: {} };
+  const tok = getApiToken();
+  if (tok) opts.headers["Authorization"] = `Bearer ${tok}`;
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  if (r.status === 401) {
+    const entered = window.prompt("需要 API Token 认证：");
+    if (entered) {
+      saveApiToken(entered);
+      return api(method, path, body);
+    }
+  }
+  return await r.json();
+}
+
+async function refreshStatus() {
+  try {
+    const s = await api("GET", "/api/status");
+    const badge = $("connBadge");
+    if (s.connected) {
+      badge.textContent = "在线";
+      badge.className = "badge ok";
+    } else {
+      badge.textContent = "未连接";
+      badge.className = "badge err";
+    }
+    const d = s.device || {};
+    setText("vModel", `${d.model || "-"} (${d.firmware || "-"})`);
+    setText("vPort", `${d.serial_port || "-"} #${d.generation ?? 0}`);
+    setText("vImei", d.imei);
+    const sen = s.sensors || {};
+    setText("vSensor", `${sen.temperature_c ?? "-"} °C / ${sen.vbat_v ?? "-"} V`);
+    setText("vCarrier", (s.operator || {}).name);
+    setText("vReg", `${(s.registration || {}).state || "-"} (${(s.operator || {}).rat || "-"})`);
+    setText("vImsi", d.imsi);
+    setText("vIccid", d.iccid);
+    const sig = s.signal || {};
+    setText("vCsq", `CSQ ${sig.csq ?? "-"} (${sig.rssi_dbm ?? "-"} dBm)`);
+    const cell = s.serving_cell || {};
+    setText("vRsrp", `${cell.rsrp_dbm ?? sig.rsrp_dbm ?? "-"} dBm / ${cell.rsrq_db ?? sig.rsrq_db ?? "-"} dB`);
+    setText("vPci", `${cell.earfcn ?? "-"} / PCI ${cell.pci ?? "-"}`);
+    setText("vCell", `${cell.cell_id_hex || "-"} / TAC ${cell.tac_hex || "-"}`);
+    setText("vIpv4", (s.pdp_context || {}).pdp_ipv4);
+    const rndis = s.host_rndis || {};
+    setText("vRndis", s.rndis_enabled_on_modem ? `已开启 (${rndis.alias || "RNDIS"})` : "已关闭");
+    const st = s.sms_storage || {};
+    setText("vSimSlots", `SM ${st.sm_used ?? 0}/${st.sm_total ?? 60} | ME ${st.me_used ?? 0}/${st.me_total ?? 10}`);
+    const db = s.db_stats || {};
+    setText("vDbSms", `${db.total_sms ?? 0} 条 (未读 ${db.unread_sms ?? 0})`);
+
+    const alertBox = $("hijackAlert");
+    if (rndis.route_hijack_warning && Array.isArray(rndis.route_hijack_reasons)) {
+      alertBox.style.display = "block";
+      alertBox.textContent = "⚠️ 路由优先级提示: " + rndis.route_hijack_reasons.join(" ");
+    } else {
+      alertBox.style.display = "none";
+    }
+  } catch (e) {
+    $("connBadge").textContent = "API 异常";
+    $("connBadge").className = "badge err";
+  }
+}
+
+function renderSmsItem(m) {
+  const wrap = document.createElement("div");
+  wrap.className = `sms-item ${m.direction}`;
+  const meta = document.createElement("div");
+  meta.className = "sms-meta";
+
+  const left = document.createElement("span");
+  const dirLabel = m.direction === "inbound" ? "📥 来自" : "📤 发往";
+  left.textContent = `#${m.id} ${dirLabel} ${m.peer || "未知"} [${m.status}]` + (m.total_parts > 1 ? ` (${m.received_parts.length}/${m.total_parts}片)` : "");
+  meta.appendChild(left);
+
+  const right = document.createElement("span");
+  right.textContent = m.scts_iso || m.created_at;
+  meta.appendChild(right);
+  wrap.appendChild(meta);
+
+  if (m.otp_code) {
+    const otpBadge = document.createElement("div");
+    otpBadge.className = m.otp_verified ? "badge ok" : "badge warn";
+    otpBadge.style.display = "inline-block";
+    otpBadge.style.marginBottom = "6px";
+    otpBadge.textContent = `验证码: ${m.otp_code}` + (m.otp_verified ? "" : " (缺片候选)");
+    wrap.appendChild(otpBadge);
+  }
+
+  const body = document.createElement("div");
+  body.className = "sms-text";
+  body.textContent = m.text;
+  wrap.appendChild(body);
+  return wrap;
+}
+
+async function refreshSms() {
+  const q = $("smsSearch").value.trim();
+  const url = q ? `/api/sms?limit=40&search=${encodeURIComponent(q)}` : "/api/sms?limit=40";
+  const res = await api("GET", url);
+  const container = $("smsList");
+  container.replaceChildren();
+  for (const m of (res.items || [])) {
+    container.appendChild(renderSmsItem(m));
+  }
+  if (!(res.items || []).length) {
+    const empty = document.createElement("div");
+    empty.style.color = "var(--muted)";
+    empty.style.fontSize = "0.85rem";
+    empty.textContent = "暂无短信记录";
+    container.appendChild(empty);
+  }
+}
+
+function prependEvent(ev) {
+  const list = $("eventList");
+  const item = document.createElement("div");
+  item.className = "sms-item";
+  const meta = document.createElement("div");
+  meta.className = "sms-meta";
+  const k = document.createElement("span");
+  k.textContent = `#${ev.id || "-"} [${ev.kind}]`;
+  const t = document.createElement("span");
+  t.textContent = ev.created_at || "";
+  meta.append(k, t);
+  const s = document.createElement("div");
+  s.textContent = ev.summary || JSON.stringify(ev.payload || {});
+  item.append(meta, s);
+  list.prepend(item);
+  while (list.children.length > 40) list.removeChild(list.lastChild);
+}
+
+async function loadInitialEvents() {
+  const res = await api("GET", "/api/events?limit=20");
+  const items = (res.items || []).slice().reverse();
+  for (const ev of items) prependEvent(ev);
+}
+
+function connectSse() {
+  const tok = getApiToken();
+  if (tok) saveApiToken(tok);
+  const es = new EventSource("/api/events/stream");
+  es.onopen = () => {
+    $("sseBadge").textContent = "SSE 实时监听中";
+    $("sseBadge").className = "badge ok";
+  };
+  es.onerror = () => {
+    $("sseBadge").textContent = "SSE 重连中";
+    $("sseBadge").className = "badge warn";
+  };
+  es.onmessage = (e) => {
+    try { prependEvent(JSON.parse(e.data)); } catch (_) {}
+  };
+  for (const evtName of ["sms.received", "sms.partial", "sms.sent", "modem.connected", "modem.disconnected", "mqtt.inbound", "network.urc"]) {
+    es.addEventListener(evtName, (e) => {
+      try {
+        prependEvent(JSON.parse(e.data));
+        if (evtName.startsWith("sms.")) { refreshSms(); refreshStatus(); }
+        if (evtName.startsWith("modem.")) refreshStatus();
+      } catch (_) {}
+    });
+  }
+}
+
+$("btnRefresh").onclick = () => { refreshStatus(); refreshSms(); };
+$("btnSyncSim").onclick = async () => {
+  $("toolOut").textContent = JSON.stringify(await api("POST", "/api/sms/sync"), null, 2);
+  refreshSms(); refreshStatus();
+};
+$("btnSendSms").onclick = async () => {
+  const to = $("smsTo").value.trim();
+  const text = $("smsText").value;
+  if (!to || !text) return;
+  $("btnSendSms").disabled = true;
+  try {
+    const r = await api("POST", "/api/sms/send", { to, text });
+    $("toolOut").textContent = JSON.stringify(r, null, 2);
+    if (r.ok) $("smsText").value = "";
+    refreshSms(); refreshStatus();
+  } finally {
+    $("btnSendSms").disabled = false;
+  }
+};
+$("btnSearchSms").onclick = refreshSms;
+$("btnMarkAllRead").onclick = async () => {
+  await api("POST", "/api/sms/mark-read", { mark_all: true });
+  refreshSms(); refreshStatus();
+};
+$("btnLocate").onclick = async () => {
+  $("toolOut").textContent = "正在通过 4G 基站请求 LBS 定位...";
+  $("toolOut").textContent = JSON.stringify(await api("POST", "/api/location"), null, 2);
+};
+$("btnPing").onclick = async () => {
+  const target = $("diagTarget").value.trim();
+  $("toolOut").textContent = `正在通过 4G 蜂窝承载 Ping ${target}...`;
+  $("toolOut").textContent = JSON.stringify(await api("POST", "/api/net/ping", { target, count: 3 }), null, 2);
+};
+$("btnDns").onclick = async () => {
+  const domain = $("diagTarget").value.trim();
+  $("toolOut").textContent = `正在通过 4G 蜂窝承载解析 ${domain}...`;
+  $("toolOut").textContent = JSON.stringify(await api("POST", "/api/net/dns", { domain }), null, 2);
+};
+$("btnHttp").onclick = async () => {
+  let url = $("diagTarget").value.trim();
+  if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+  $("toolOut").textContent = `正在通过 4G 模块请求 ${url}...`;
+  $("toolOut").textContent = JSON.stringify(await api("POST", "/api/net/http", { url, method: "GET" }), null, 2);
+};
+
+refreshStatus();
+refreshSms();
+loadInitialEvents();
+connectSse();
+</script>
+</body>
+</html>
