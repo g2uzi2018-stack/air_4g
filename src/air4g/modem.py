@@ -223,7 +223,7 @@ class Air780EModem:
         try:
             # Run crash recovery ONLY AFTER acquiring the system-wide hardware InstanceLock!
             self.store.recover_interrupted_outbound()
-        except Exception as exc:
+        except Exception:
             self._instance_lock.release()
             raise
         self._loop = asyncio.get_running_loop()
@@ -248,8 +248,10 @@ class Air780EModem:
         if self._bg_tasks:
             await asyncio.gather(*self._bg_tasks, return_exceptions=True)
         self._bg_tasks.clear()
-        await self.channel.close()
-        self._instance_lock.release()
+        try:
+            await self.channel.close()
+        finally:
+            self._instance_lock.release()
 
     def subscribe_events(self) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=128)
@@ -330,7 +332,7 @@ class Air780EModem:
                 try:
                     cpin_val = await self._query_single_value("AT+CPIN?", "+CPIN:")
                     cpin = cpin_val or "UNKNOWN"
-                    sim_ready = "READY" in cpin.upper()
+                    sim_ready = cpin.upper() == "READY"
                     if sim_ready:
                         imsi_resp = await self.channel.execute("AT+CIMI", timeout=2.0)
                         imsi = next((ln.strip() for ln in imsi_resp.lines if ln.strip().isdigit()), "")
@@ -338,7 +340,10 @@ class Air780EModem:
                         csca_raw = await self._query_single_value("AT+CSCA?", "+CSCA:")
                         csca = csca_raw.split(",")[0].strip('" ') if csca_raw else ""
                 except Air4GError as exc:
-                    cpin = f"ERROR ({exc.message})"
+                    if not sim_ready:
+                        cpin = f"ERROR ({exc.message})"
+                    else:
+                        logger.warning("SIM identity query failed: %s", exc)
 
                 self._identity = {
                     "manufacturer": cgmi.strip('" ') or "AirM2M",
@@ -363,7 +368,7 @@ class Air780EModem:
                         http_status=503,
                     )
 
-                await self._configure_and_verify_sms_policy_locked(strict=True)
+                await self._configure_and_verify_sms_policy_locked()
                 self._initialized = True
                 self._emit_store_event(
                     "modem.connected",
@@ -376,7 +381,7 @@ class Air780EModem:
                 await self.channel.close()
                 raise
 
-    async def _configure_and_verify_sms_policy_locked(self, *, strict: bool = False) -> None:
+    async def _configure_and_verify_sms_policy_locked(self) -> None:
         await self.channel.execute("AT+CMGF=0", timeout=2.0)
         await self.channel.execute('AT+CPMS="SM","SM","SM"', timeout=3.0)
         await self.channel.execute("AT+CNMI=2,1,0,0,0", timeout=3.0)
@@ -396,12 +401,11 @@ class Air780EModem:
         self._sms_policy_detail = f"CMGF={cmgf_q}; CPMS={cpms_q}; CNMI={cnmi_q}"
         if not self._sms_policy_verified:
             logger.warning("SMS reception policy verification mismatch: %s", self._sms_policy_detail)
-            if strict:
-                raise Air4GError(
-                    ErrorCode.AT_ERROR,
-                    f"Failed to verify safe SMS reception policy on modem: {self._sms_policy_detail}",
-                    retryable=True,
-                )
+            raise Air4GError(
+                ErrorCode.AT_ERROR,
+                f"Failed to verify safe SMS reception policy on modem: {self._sms_policy_detail}",
+                retryable=True,
+            )
 
     def _parse_cpms_status(self, cpms_val: str) -> None:
         m = re.match(r'^"([A-Z]+)"\s*,\s*(\d+)\s*,\s*(\d+)', cpms_val.strip())
@@ -444,15 +448,9 @@ class Air780EModem:
                         ev.payload_text or "",
                         payload_b64=b64,
                     )
-                    self._broadcast_event(
-                        {
-                            "id": self.store.latest_event_id(),
-                            "kind": "mqtt.inbound",
-                            "severity": "info",
-                            "summary": f"MQTT 收到 [{topic}]",
-                            "payload": rec,
-                        }
-                    )
+                    # 复用本次入库的事件 ID 和时间，实时下行仍携带完整消息。
+                    event = rec.pop("_event")
+                    self._broadcast_event({**event, "payload": {**event["payload"], **rec}})
                 else:
                     hdr = ev.header
                     if hdr in ("CLOSED", "+PDP: DEACT") or hdr.startswith("+PDP: DEACT"):
@@ -481,15 +479,13 @@ class Air780EModem:
                     for dto in flushed:
                         await self._notify_committed_sms(dto)
 
-                should_poll = self._harvest_event.is_set() or (
-                    self.ready
-                    and (
-                        self._last_harvest_at is None
-                        or (time.time() - self._last_harvest_epoch) >= self.settings.harvest_interval_sec
-                    )
-                )
-                if should_poll and self.ready:
-                    self._harvest_event.clear()
+                # 离线也消费本次唤醒，避免一直空转。初始化成功会重新触发扫描。
+                requested = self._harvest_event.is_set()
+                self._harvest_event.clear()
+                if self.ready and (
+                    requested or self._last_harvest_at is None
+                    or time.time() - self._last_harvest_epoch >= self.settings.harvest_interval_sec
+                ):
                     await self.sync_sim_sms()
             except asyncio.CancelledError:
                 raise
@@ -766,7 +762,7 @@ class Air780EModem:
 
     def get_capabilities(self) -> dict[str, Any]:
         online = self.ready
-        sim_ready = "READY" in str(self._identity.get("sim_pin_state", "")).upper()
+        sim_ready = str(self._identity.get("sim_pin_state", "")).upper() == "READY"
         imsi = str(self._identity.get("imsi", ""))
         is_telecom = imsi.startswith(("46003", "46005", "46011"))
 
@@ -898,7 +894,7 @@ class Air780EModem:
             contrdp_lines = await self._safe_lines("AT+CGCONTRDP")
 
         return {
-            "connected": True,
+            "connected": self.ready,
             "device": dict(self._identity),
             "sensors": self._parse_ecadc(adc_raw),
             "clock": cclk_raw.strip('" '),
@@ -907,7 +903,7 @@ class Air780EModem:
             "signal": self._parse_signal(csq_raw, cesq_raw),
             "serving_cell": self._parse_ecbcinfo(bc_raw, band_raw, freq_raw),
             "pdp_context": self._parse_cgcontrdp(contrdp_lines),
-            "rndis_enabled_on_modem": rndis_at.strip() == "1",
+            "rndis_enabled_on_modem": rndis_at.strip() == "1" if rndis_at else None,
             "host_rndis": rndis_host,
             "sms_policy": {
                 "verified": self._sms_policy_verified,
@@ -947,8 +943,11 @@ class Air780EModem:
                 retryable=True,
             )
 
-        c1 = float(parts[1])
-        c2 = float(parts[2])
+        try:
+            c1 = float(parts[1])
+            c2 = float(parts[2])
+        except ValueError as exc:
+            raise Air4GError(ErrorCode.AT_ERROR, "Invalid LBS coordinates.", modem_response=loc_line) from exc
         if -90.0 <= c1 <= 90.0 and -180.0 <= c2 <= 180.0 and abs(c2) > 90.0:
             lat, lon = c1, c2
         elif -90.0 <= c2 <= 90.0 and -180.0 <= c1 <= 180.0 and abs(c1) > 90.0:
@@ -1039,11 +1038,13 @@ class Air780EModem:
             if ln.startswith("+CIPPING:"):
                 parts = [p.strip().strip('"') for p in ln.split(":", 1)[1].split(",")]
                 if len(parts) >= 4:
-                    rtt = int(parts[2])
-                    ttl_val = int(parts[3])
+                    try:
+                        seq, rtt, ttl_val = int(parts[0]), int(parts[2]), int(parts[3])
+                    except ValueError as exc:
+                        raise Air4GError(ErrorCode.AT_ERROR, "Invalid CIPPING reply.", modem_response=ln) from exc
                     replies.append(
                         {
-                            "seq": int(parts[0]),
+                            "seq": seq,
                             "ip": parts[1],
                             "reachable": ttl_val < 255 and rtt < 60000,
                             "rtt_raw": rtt,
@@ -1074,9 +1075,12 @@ class Air780EModem:
         clean_url = validate_no_control_chars(url.strip(), "url")
         if '"' in clean_url:
             clean_url = clean_url.replace('"', "%22")
-        parsed = urllib.parse.urlsplit(clean_url)
+        try:
+            parsed = urllib.parse.urlsplit(clean_url)
+        except ValueError as exc:
+            raise Air4GError(ErrorCode.VALIDATION_ERROR, f"Invalid URL: {exc}") from exc
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise Air4GError(ErrorCode.VALIDATION_ERROR, f"URL must start with http:// or https://: {url!r}")
+            raise Air4GError(ErrorCode.VALIDATION_ERROR, "URL must start with http:// or https:// and include a host.")
 
         method_up = method.upper().strip()
         method_map = {"GET": 0, "POST": 1, "HEAD": 2}
@@ -1274,7 +1278,9 @@ class Air780EModem:
                 )
             else:
                 await self.channel.execute(cmd, timeout=8.0)
-        return self.store.record_mqtt_message("outbound", clean_topic, clean_msg, qos=qos)
+        rec = self.store.record_mqtt_message("outbound", clean_topic, clean_msg, qos=qos)
+        self._broadcast_event(rec.pop("_event"))
+        return rec
 
     async def mqtt_disconnect(self) -> dict[str, Any]:
         async with self._op_lock:
@@ -1368,7 +1374,10 @@ class Air780EModem:
         async with self._op_lock:
             self._ensure_ready_locked()
             sz_raw = await self._query_single_value(f"AT+FSFLSIZE={fname}", "+FSFLSIZE:")
-            size = int(sz_raw.strip())
+            try:
+                size = int(sz_raw.strip())
+            except ValueError as exc:
+                raise Air4GError(ErrorCode.AT_ERROR, "Invalid FSFLSIZE reply.", modem_response=sz_raw) from exc
             if size == 0:
                 return {"filename": fname, "size": 0, "content": ""}
             if size > _MAX_SANDBOX_FILE_BYTES:
@@ -1382,7 +1391,9 @@ class Air780EModem:
                 mode="fsread",
                 fsread_size=size,
             )
-        raw = resp.binary_blocks[0] if resp.binary_blocks else b""
+        if not resp.binary_blocks:
+            raise Air4GError(ErrorCode.AT_ERROR, f"FSREAD returned no data for {fname} ({size} bytes expected).")
+        raw = resp.binary_blocks[0]
         return {"filename": fname, "size": len(raw), "content": raw.decode("utf-8", errors="replace")}
 
     async def fs_delete(self, filename: str) -> dict[str, Any]:
@@ -1545,9 +1556,9 @@ class Air780EModem:
                     "mcc": parts[4],
                     "mnc": parts[5],
                     "cell_id_hex": parts[6],
-                    "cell_id": int(parts[6], 16) if all(c in "0123456789ABCDEFabcdef" for c in parts[6]) else None,
+                    "cell_id": int(parts[6], 16) if re.fullmatch(r"[0-9A-Fa-f]+", parts[6]) else None,
                     "tac_hex": parts[7],
-                    "tac": int(parts[7], 16) if all(c in "0123456789ABCDEFabcdef" for c in parts[7]) else None,
+                    "tac": int(parts[7], 16) if re.fullmatch(r"[0-9A-Fa-f]+", parts[7]) else None,
                 }
         if band:
             out["enabled_bands"] = [int(b) for b in re.findall(r"\d+", band)]

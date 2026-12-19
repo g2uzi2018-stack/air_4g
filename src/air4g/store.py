@@ -19,6 +19,11 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _substring_pattern(text: str) -> str:
+    """按原文搜索，避免号码或正文中的 % 和 _ 被当作 LIKE 通配符。"""
+    return "%" + text.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+
 def _parse_iso_epoch(iso_str: str | None) -> float | None:
     if not iso_str:
         return None
@@ -191,7 +196,12 @@ class StateStore:
                         "SELECT status FROM sms_segments WHERE message_id = ?", (mid,)
                     ).fetchall()
                     statuses = {s["status"] for s in segs}
-                    new_st = "unknown" if ("unknown" in statuses or "sent" in statuses) else "failed"
+                    if "unknown" in statuses:
+                        new_st = "unknown"
+                    elif statuses == {"sent"}:
+                        new_st = "sent"
+                    else:
+                        new_st = "partial" if "sent" in statuses else "failed"
                     self._conn.execute(
                         "UPDATE sms_messages SET status = ?, updated_at = ?, version = version + 1 WHERE id = ?",
                         (new_st, now_iso, mid),
@@ -446,9 +456,9 @@ class StateStore:
                         ),
                     )
                     ev = self._insert_event_in_tx(
-                        "sms.received",
+                        "sms.partial" if decoded.truncated else "sms.received",
                         f"收到来自 {decoded.sender or '未知号码'} 的短信",
-                        {"message_id": msg_id, "sender": decoded.sender, "complete": True, "otp_code": otp},
+                        {"message_id": msg_id, "sender": decoded.sender, "complete": bool(is_comp), "otp_code": otp},
                         now_iso,
                     )
                     msg_row = self._conn.execute("SELECT * FROM sms_messages WHERE id = ?", (msg_id,)).fetchone()
@@ -497,37 +507,26 @@ class StateStore:
                 # ownership is genuinely ambiguous: keep separate rather than silently fabricating a hybrid SMS!
                 ambiguous = len(matching_open) > 1
                 target_msg = matching_open[0] if len(matching_open) == 1 else None
-                conflict = 1 if ambiguous else 0
+                # 后续分片即使只匹配一条记录，也不能抹掉此前已判定的归属冲突。
+                conflict = target_msg["conflict"] if target_msg is not None else int(ambiguous)
 
                 if target_msg is None:
-                    part_map = {c.seq: decoded.text}
-                    assembled_text, rec_parts, miss_parts, is_complete = self._assemble_parts(c.total, part_map)
-                    otp = extract_otp_code(assembled_text) if is_complete else None
-                    status = "received" if is_complete else "assembling"
-                    vis_seq = self._next_visible_seq_in_tx() if is_complete else 0
+                    # 同一事务稍后按全部分片统一生成正文、缺片列表和状态。
                     cur = self._conn.execute(
                         """
                         INSERT INTO sms_messages(
                             direction, peer, normalized_peer, smsc, encoding, text,
                             otp_code, otp_verified, status, is_read, complete, total_parts,
-                            received_parts_json, missing_parts_json, assembly_key,
-                            assembly_opened_epoch, assembly_scts_epoch, conflict, decode_error,
-                            scts_iso, scts_utc_iso, visible_seq, created_at, updated_at, version
-                        ) VALUES ('inbound', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                            assembly_key, assembly_opened_epoch, assembly_scts_epoch, conflict,
+                            decode_error, scts_iso, scts_utc_iso, created_at, updated_at, version
+                        ) VALUES ('inbound', ?, ?, ?, ?, '', NULL, 0, 'assembling', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                         """,
                         (
                             decoded.sender,
                             decoded.normalized_sender,
                             decoded.smsc,
                             decoded.encoding,
-                            assembled_text,
-                            otp,
-                            1 if (is_complete and not conflict) else 0,
-                            status,
-                            1 if is_complete else 0,
                             c.total,
-                            json.dumps(rec_parts),
-                            json.dumps(miss_parts),
                             akey,
                             now_ts,
                             scts_epoch,
@@ -535,7 +534,6 @@ class StateStore:
                             decoded.decode_error,
                             decoded.scts_iso,
                             decoded.scts_utc_iso,
-                            vis_seq,
                             now_iso,
                             now_iso,
                         ),
@@ -576,7 +574,7 @@ class StateStore:
                 any_truncated = any(bool(sr["is_truncated"]) for sr in seg_rows)
                 assembled_text, rec_parts, miss_parts, all_present = self._assemble_parts(c.total, part_map)
                 is_complete = all_present and not any_truncated and not conflict
-                otp = extract_otp_code(assembled_text) if not any_truncated else None
+                otp = extract_otp_code(assembled_text) if not any_truncated and not conflict else None
                 prev_status = target_msg["status"] if target_msg is not None else "assembling"
                 if is_complete:
                     new_status = "received"
@@ -609,7 +607,7 @@ class StateStore:
                     (
                         assembled_text,
                         otp,
-                        1 if (is_complete and not conflict) else 0,
+                        int(is_complete),
                         new_status,
                         1 if is_complete else 0,
                         json.dumps(rec_parts),
@@ -625,6 +623,19 @@ class StateStore:
                         "sms.received",
                         f"收到来自 {decoded.sender or '未知号码'} 的长短信 ({c.total}片完整重组)",
                         {"message_id": msg_id, "sender": decoded.sender, "complete": True, "otp_code": otp},
+                        now_iso,
+                    )
+                elif notify:
+                    ev = self._insert_event_in_tx(
+                        "sms.partial",
+                        f"来自 {decoded.sender or '未知号码'} 的长短信存在截断或分片冲突",
+                        {
+                            "message_id": msg_id,
+                            "sender": decoded.sender,
+                            "complete": False,
+                            "received_parts": rec_parts,
+                            "missing_parts": miss_parts,
+                        },
                         now_iso,
                     )
                 msg_row = self._conn.execute("SELECT * FROM sms_messages WHERE id = ?", (msg_id,)).fetchone()
@@ -675,6 +686,7 @@ class StateStore:
                         f"来自 {r['peer']} 的长短信超时缺片降级输出",
                         {
                             "message_id": mid,
+                            "complete": False,
                             "received_parts": dto["received_parts"],
                             "missing_parts": dto["missing_parts"],
                         },
@@ -707,85 +719,62 @@ class StateStore:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE;")
             try:
+                # 空字符串与未传键同义，写 NULL 避免触发唯一键冲突。
+                existing = None
                 if idempotency_key:
                     existing = self._conn.execute(
                         "SELECT * FROM sms_messages WHERE idempotency_key = ?",
                         (idempotency_key,),
                     ).fetchone()
-                    if existing:
-                        if existing["peer"] != recipient or existing["text"] != text:
-                            raise Air4GError(
-                                ErrorCode.VALIDATION_ERROR,
-                                f"idempotency_key {idempotency_key!r} was already used for a different recipient or message body.",
-                                http_status=409,
-                            )
-                        mid = int(existing["id"])
-                        segs = self._conn.execute(
-                            "SELECT status FROM sms_segments WHERE message_id = ?", (mid,)
-                        ).fetchall()
-                        seg_statuses = {s["status"] for s in segs}
-                        if existing["status"] == "failed" and not (
-                            seg_statuses & {"sent", "submitting", "unknown"}
-                        ):
-                            # Safe pre-submit failure retry: replace persisted segments with current parts so PDU/UDH match 100%!
-                            self._conn.execute(
-                                "UPDATE sms_messages SET status = 'sending', updated_at = ?, version = version + 1 WHERE id = ?",
-                                (now_iso, mid),
-                            )
-                            self._conn.execute("DELETE FROM sms_segments WHERE message_id = ?", (mid,))
-                            for p in parts:
-                                sha = hashlib.sha256(p.pdu_hex.encode("ascii")).hexdigest()
-                                self._conn.execute(
-                                    """
-                                    INSERT INTO sms_segments(
-                                        message_id, direction, part_no, total_parts, udh_ref, udh_bits,
-                                        raw_pdu, pdu_sha256, text_slice, status, created_at
-                                    ) VALUES (?, 'outbound', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-                                    """,
-                                    (
-                                        mid,
-                                        p.part_no,
-                                        p.total_parts,
-                                        p.udh_ref,
-                                        8 if p.udh_ref is not None else None,
-                                        p.pdu_hex,
-                                        sha,
-                                        p.text_slice,
-                                        now_iso,
-                                    ),
-                                )
-                            row = self._conn.execute("SELECT * FROM sms_messages WHERE id = ?", (mid,)).fetchone()
-                            self._conn.execute("COMMIT;")
-                            return self._row_to_sms(row), False
-
+                if existing:
+                    if existing["peer"] != recipient or existing["text"] != text:
+                        raise Air4GError(
+                            ErrorCode.VALIDATION_ERROR,
+                            f"idempotency_key {idempotency_key!r} was already used for a different recipient or message body.",
+                            http_status=409,
+                        )
+                    msg_id = int(existing["id"])
+                    submitted = self._conn.execute(
+                        "SELECT 1 FROM sms_segments WHERE message_id = ? "
+                        "AND status IN ('sent', 'submitting', 'unknown') LIMIT 1",
+                        (msg_id,),
+                    ).fetchone()
+                    if existing["status"] != "failed" or submitted:
                         dto = self._row_to_sms(existing, include_segments=True)
                         self._conn.execute("COMMIT;")
                         return dto, True
 
-                vis_seq = self._next_visible_seq_in_tx()
-                cur = self._conn.execute(
-                    """
-                    INSERT INTO sms_messages(
-                        direction, peer, normalized_peer, encoding, text,
-                        otp_code, otp_verified, status, is_read, complete, total_parts,
-                        received_parts_json, missing_parts_json, idempotency_key,
-                        visible_seq, created_at, updated_at, version
-                    ) VALUES ('outbound', ?, ?, ?, ?, NULL, 1, 'sending', 1, 1, ?, ?, '[]', ?, ?, ?, ?, 1)
-                    """,
-                    (
-                        recipient,
-                        norm,
-                        parts[0].encoding,
-                        text,
-                        len(parts),
-                        json.dumps([p.part_no for p in parts]),
-                        idempotency_key,
-                        vis_seq,
-                        now_iso,
-                        now_iso,
-                    ),
-                )
-                msg_id = int(cur.lastrowid)
+                    # 提交前失败的重发沿用消息 ID，分片按本次实际发送的 UDH 重新写入。
+                    self._conn.execute(
+                        "UPDATE sms_messages SET status = 'sending', updated_at = ?, version = version + 1 WHERE id = ?",
+                        (now_iso, msg_id),
+                    )
+                    self._conn.execute("DELETE FROM sms_segments WHERE message_id = ?", (msg_id,))
+                else:
+                    vis_seq = self._next_visible_seq_in_tx()
+                    cur = self._conn.execute(
+                        """
+                        INSERT INTO sms_messages(
+                            direction, peer, normalized_peer, encoding, text,
+                            otp_code, otp_verified, status, is_read, complete, total_parts,
+                            received_parts_json, missing_parts_json, idempotency_key,
+                            visible_seq, created_at, updated_at, version
+                        ) VALUES ('outbound', ?, ?, ?, ?, NULL, 1, 'sending', 1, 1, ?, ?, '[]', ?, ?, ?, ?, 1)
+                        """,
+                        (
+                            recipient,
+                            norm,
+                            parts[0].encoding,
+                            text,
+                            len(parts),
+                            json.dumps([p.part_no for p in parts]),
+                            idempotency_key or None,
+                            vis_seq,
+                            now_iso,
+                            now_iso,
+                        ),
+                    )
+                    msg_id = int(cur.lastrowid)
                 for p in parts:
                     sha = hashlib.sha256(p.pdu_hex.encode("ascii")).hexdigest()
                     self._conn.execute(
@@ -844,6 +833,11 @@ class StateStore:
             self._conn.execute("BEGIN IMMEDIATE;")
             try:
                 self._conn.execute(
+                    "UPDATE sms_segments SET status = 'failed', error_detail = 'Aborted before submit' "
+                    "WHERE message_id = ? AND status = 'pending'",
+                    (message_id,),
+                )
+                self._conn.execute(
                     "UPDATE sms_messages SET status = ?, updated_at = ?, version = version + 1 WHERE id = ?",
                     (status, now_iso, message_id),
                 )
@@ -892,13 +886,13 @@ class StateStore:
             params.append(direction)
         if peer:
             norm = normalize_phone_number(peer)
-            clauses.append("(normalized_peer = ? OR peer LIKE ?)")
-            params.extend([norm, f"%{peer}%"])
+            clauses.append("(normalized_peer = ? OR peer LIKE ? ESCAPE '!')")
+            params.extend([norm, _substring_pattern(peer)])
         if unread_only:
             clauses.append("is_read = 0 AND direction = 'inbound'")
         if search:
-            clauses.append("(text LIKE ? OR peer LIKE ? OR COALESCE(otp_code, '') LIKE ?)")
-            params.extend([f"%{search}%", f"%{search}%", f"%{search}%"])
+            clauses.append("(text LIKE ? ESCAPE '!' OR peer LIKE ? ESCAPE '!' OR otp_code LIKE ? ESCAPE '!')")
+            params.extend([_substring_pattern(search)] * 3)
 
         where_sql = " AND ".join(clauses)
         with self._lock:
@@ -920,7 +914,6 @@ class StateStore:
                 """
                 SELECT
                     normalized_peer,
-                    MAX(peer) AS display_peer,
                     COUNT(*) AS message_count,
                     SUM(CASE WHEN direction = 'inbound' AND is_read = 0 THEN 1 ELSE 0 END) AS unread_count,
                     MAX(id) AS latest_message_id
@@ -940,7 +933,7 @@ class StateStore:
                 out.append(
                     {
                         "normalized_peer": r["normalized_peer"],
-                        "peer": r["display_peer"],
+                        "peer": latest["peer"] if latest else r["normalized_peer"],
                         "message_count": int(r["message_count"]),
                         "unread_count": int(r["unread_count"] or 0),
                         "latest_message": self._row_to_sms(latest) if latest else None,
@@ -969,11 +962,11 @@ class StateStore:
             clauses.append("is_read = 0")
         if sender:
             norm = normalize_phone_number(sender)
-            clauses.append("(normalized_peer = ? OR peer LIKE ?)")
-            params.extend([norm, f"%{sender}%"])
+            clauses.append("(normalized_peer = ? OR peer LIKE ? ESCAPE '!')")
+            params.extend([norm, _substring_pattern(sender)])
         if keyword:
-            clauses.append("text LIKE ?")
-            params.append(f"%{keyword}%")
+            clauses.append("text LIKE ? ESCAPE '!'")
+            params.append(_substring_pattern(keyword))
         order_col = "id" if since_id is not None else "visible_seq"
         sql = f"SELECT * FROM sms_messages WHERE {' AND '.join(clauses)} ORDER BY {order_col} ASC LIMIT 1"
         with self._lock:
@@ -981,22 +974,19 @@ class StateStore:
             return self._row_to_sms(row) if row else None
 
     def mark_sms_read(self, message_ids: list[int] | None = None, *, mark_all: bool = False) -> int:
-        now_iso = _utc_now_iso()
+        # 与列表和未读统计保持一致，尚未拼完且不可见的短信不提前标记。
+        if not mark_all and not message_ids:
+            return 0
+        sql = (
+            "UPDATE sms_messages SET is_read = 1, updated_at = ? "
+            "WHERE direction = 'inbound' AND is_read = 0 AND status != 'assembling'"
+        )
+        params: list[Any] = [_utc_now_iso()]
+        if not mark_all and message_ids:
+            sql += " AND id IN (" + ",".join("?" for _ in message_ids) + ")"
+            params.extend(message_ids)
         with self._lock:
-            if mark_all:
-                cur = self._conn.execute(
-                    "UPDATE sms_messages SET is_read = 1, updated_at = ? WHERE direction = 'inbound' AND is_read = 0",
-                    (now_iso,),
-                )
-                return int(cur.rowcount)
-            if not message_ids:
-                return 0
-            placeholders = ",".join("?" for _ in message_ids)
-            cur = self._conn.execute(
-                f"UPDATE sms_messages SET is_read = 1, updated_at = ? WHERE id IN ({placeholders})",
-                [now_iso, *message_ids],
-            )
-            return int(cur.rowcount)
+            return int(self._conn.execute(sql, params).rowcount)
 
     def delete_sms(self, message_id: int) -> bool:
         with self._lock:
@@ -1029,12 +1019,13 @@ class StateStore:
                 (direction, topic, payload_text, payload_b64, qos, now),
             )
             mid = int(cur.lastrowid)
-        self.record_event(
+        event = self.record_event(
             f"mqtt.{direction}",
-            f"MQTT {direction} [{topic}]",
+            f"MQTT 收到 [{topic}]" if direction == "inbound" else f"MQTT {direction} [{topic}]",
             {"mqtt_message_id": mid, "topic": topic, "preview": payload_text[:120]},
         )
         return {
+            "_event": event,
             "id": mid,
             "direction": direction,
             "topic": topic,

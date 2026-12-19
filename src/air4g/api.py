@@ -7,7 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request
@@ -147,12 +147,14 @@ def create_app(
             md = Air780EModem(cfg, st)
             app.state.store = st
             app.state.modem = md
-            await md.start()
             try:
+                await md.start()
                 yield
             finally:
-                await md.stop()
-                st.close()
+                try:
+                    await md.stop()
+                finally:
+                    st.close()
         else:
             app.state.modem = modem
             app.state.store = store or modem.store
@@ -203,7 +205,9 @@ def create_app(
         bearer = ""
         if authorization and authorization.lower().startswith("bearer "):
             bearer = authorization[7:].strip()
-        provided = bearer or (x_api_token or "") or (air4g_token or "")
+        # 控制台通过 encodeURIComponent 写入 SSE Cookie，普通请求头保持原值。
+        cookie = air4g_token or ""
+        provided = bearer or x_api_token or (cookie if cookie == cfg.api_token else unquote(cookie))
         if provided != cfg.api_token:
             raise HTTPException(status_code=401, detail="Invalid or missing API token.")
 
@@ -440,38 +444,35 @@ def create_app(
         st: StateStore = Depends(get_store),
     ) -> StreamingResponse:
         replay_from: int | None = since_id
-        if replay_from is None and last_event_id and last_event_id.strip().isdigit():
-            replay_from = int(last_event_id.strip())
+        if last_event_id and last_event_id.strip().isdecimal():
+            # EventSource 重连会沿用首次请求的 URL，此时以较新的游标续传。
+            replay_from = max(replay_from or 0, int(last_event_id.strip()))
 
         async def event_gen():
             q = md.subscribe_events()
             try:
-                last_sent = replay_from or 0
-                if replay_from is not None:
-                    cursor = replay_from
-                    while True:
-                        batch = st.list_events(since_id=cursor, limit=200, ascending=True)
-                        if not batch:
-                            break
-                        for ev in batch:
-                            ev_id = int(ev.get("id", 0))
-                            cursor = max(cursor, ev_id)
-                            last_sent = max(last_sent, ev_id)
-                            yield f"id: {ev_id}\nevent: {ev['kind']}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
-                        if len(batch) < 200:
-                            break
-
+                last_sent = st.latest_event_id() if replay_from is None else replay_from
+                replay = replay_from is not None
                 while not await request.is_disconnected():
-                    try:
-                        ev = await asyncio.wait_for(q.get(), timeout=15.0)
-                        ev_id = int(ev.get("id", 0))
-                        if ev_id and ev_id <= last_sent:
+                    if replay:
+                        batch = st.list_events(since_id=last_sent, limit=200, ascending=True)
+                        replay = len(batch) == 200
+                    else:
+                        try:
+                            ev = await asyncio.wait_for(q.get(), timeout=15.0)
+                        except asyncio.TimeoutError:
+                            yield ": keepalive\n\n"
                             continue
-                        if ev_id:
-                            last_sent = max(last_sent, ev_id)
-                        yield f"id: {ev_id}\nevent: {ev.get('kind', 'event')}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
-                    except asyncio.TimeoutError:
-                        yield ": keepalive\n\n"
+                        if ev["id"] <= last_sent:
+                            continue
+                        if ev["id"] > last_sent + 1:
+                            # 慢客户端的内存队列可能溢出，从持久化事件补齐缺口。
+                            replay = True
+                            continue
+                        batch = [ev]
+                    for ev in batch:
+                        last_sent = int(ev["id"])
+                        yield f"id: {last_sent}\nevent: {ev['kind']}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
             finally:
                 md.unsubscribe_events(q)
 
@@ -498,7 +499,10 @@ def create_app(
     async def mcp_http_endpoint(request: Request) -> JSONResponse:
         from .mcp_server import McpDispatcher
 
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse(status_code=400, content=McpDispatcher._err(None, -32700, "Parse error"))
         transport = httpx.ASGITransport(app=app)
         headers = {"Authorization": f"Bearer {cfg.api_token}"} if cfg.api_token else {}
         async with httpx.AsyncClient(

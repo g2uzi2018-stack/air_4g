@@ -57,8 +57,12 @@ class PySerialTransport:
             timeout=0.08,
             write_timeout=2.0,
         )
-        self._ser.dtr = True
-        self._ser.rts = True
+        try:
+            self._ser.dtr = True
+            self._ser.rts = True
+        except Exception:
+            self._ser.close()
+            raise
 
     @property
     def is_open(self) -> bool:
@@ -107,8 +111,6 @@ class _ActiveTransaction:
     binary_blocks: list[bytes] = field(default_factory=list)
     waiting_prompt: str | None = None  # ">" | "DOWNLOAD"
     fsread_size: int = 0
-    fsread_prefix_stripped: bool = False
-    fsread_data_ready: bool = False
 
 
 @dataclass
@@ -134,6 +136,8 @@ def redact_at_command(cmd: str) -> str:
     if up.startswith("AT+MCONFIG="):
         # Always redact entire MCONFIG credentials safely regardless of commas inside quoted fields
         return "AT+MCONFIG=<redacted>"
+    if up.startswith('AT+HTTPPARA="URL",'):
+        return 'AT+HTTPPARA="URL",<redacted>'
     return cmd
 
 
@@ -242,15 +246,15 @@ class AtChannel:
             retryable=True,
             http_status=503,
         )
-        if self._active_tx is not None:
-            tx = self._active_tx
-            self._active_tx = None
-            tx.loop.call_soon_threadsafe(_set_future_exc, tx.prompt_future, disc_err)
-            tx.loop.call_soon_threadsafe(_set_future_exc, tx.done_future, disc_err)
+        tx = self._active_tx
+        if tx is not None:
+            self._fail_tx_locked(tx, disc_err)
         if self._urc_waiter is not None:
             w = self._urc_waiter
             self._urc_waiter = None
-            w.loop.call_soon_threadsafe(_set_future_exc, w.future, disc_err)
+            # 命令阶段已经失败时，调用方不会再等待异步回执。
+            if tx is None:
+                w.loop.call_soon_threadsafe(_set_future_exc, w.future, disc_err)
 
     def _reader_loop(self, gen: int, transport: SerialTransport) -> None:
         reason = "EOF"
@@ -378,12 +382,6 @@ class AtChannel:
             self._handle_line_locked(line)
 
     def _handle_line_locked(self, line: str) -> None:
-        if self._pending_cmt_header is not None:
-            hdr = self._pending_cmt_header
-            self._pending_cmt_header = None
-            self._emit_urc(UrcEvent(kind="cmt", header=hdr, payload_text=line.strip()))
-            return
-
         if line.startswith("+CMT:"):
             self._pending_cmt_header = line
             return
@@ -391,6 +389,14 @@ class AtChannel:
         if line.startswith("+CMTI:"):
             self._emit_urc(UrcEvent(kind="cmti", header=line))
             return
+
+        if self._pending_cmt_header is not None:
+            hdr = self._pending_cmt_header
+            self._pending_cmt_header = None
+            # PDU 行丢失时，后续命令的 OK / ERROR 仍应交给当前事务。
+            if re.fullmatch(r"[0-9A-Fa-f]+", line):
+                self._emit_urc(UrcEvent(kind="cmt", header=hdr, payload_text=line))
+                return
 
         tx = self._active_tx
 
@@ -509,12 +515,9 @@ class AtChannel:
     def _fail_tx_locked(self, tx: _ActiveTransaction, err: Air4GError) -> None:
         if self._active_tx is tx:
             self._active_tx = None
-        if not tx.prompt_future.done():
-            if tx.waiting_prompt is not None:
-                tx.loop.call_soon_threadsafe(_set_future_exc, tx.prompt_future, err)
-            else:
-                tx.loop.call_soon_threadsafe(_set_future_result, tx.prompt_future, False)
-        tx.loop.call_soon_threadsafe(_set_future_exc, tx.done_future, err)
+        # 提示符和最终回执分阶段等待，只向当前阶段投递一次异常。
+        target = tx.prompt_future if tx.waiting_prompt is not None else tx.done_future
+        tx.loop.call_soon_threadsafe(_set_future_exc, target, err)
 
     def _emit_urc(self, ev: UrcEvent) -> None:
         if self._on_urc is not None:
@@ -583,6 +586,7 @@ class AtChannel:
                 )
                 self._urc_waiter = waiter
 
+            resp = None
             try:
                 resp = await self._run_single_locked(cmd, timeout=cmd_timeout)
                 urc_line = await asyncio.wait_for(urc_fut, timeout=urc_timeout)
@@ -590,6 +594,9 @@ class AtChannel:
                 resp.elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 return resp
             except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+                if resp is None:
+                    # 命令阶段已自行处理超时和取消，避免重复探测。
+                    raise
                 with self._state_lock:
                     if self._urc_waiter is waiter:
                         self._urc_waiter = None
@@ -714,10 +721,11 @@ class AtChannel:
                         stage="wait_commit_after_payload",
                         retryable=False,
                     ) from exc
+                waiting_for = "confirmation" if payload_attempted else f"prompt {prompt!r}"
                 raise Air4GError(
                     ErrorCode.AT_TIMEOUT,
-                    f"Timed out waiting for prompt {prompt!r} on {redact_at_command(cmd)}.",
-                    stage="wait_prompt",
+                    f"Timed out waiting for {waiting_for} on {redact_at_command(cmd)}.",
+                    stage="wait_commit_after_payload" if payload_attempted else "wait_prompt",
                     retryable=True,
                 ) from exc
             except (OSError, serial.SerialException) as exc:
@@ -806,6 +814,7 @@ class AtChannel:
             with self._state_lock:
                 if self._active_tx is tx:
                     self._active_tx = None
+                self._urc_waiter = None
                 self._close_transport_locked()
             raise Air4GError(
                 ErrorCode.MODEM_DISCONNECTED,

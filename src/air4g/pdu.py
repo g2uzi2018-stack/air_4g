@@ -555,7 +555,7 @@ def _encode_destination_address(recipient: str) -> bytes:
         raise Air4GError(ErrorCode.VALIDATION_ERROR, "Recipient phone number cannot be empty.")
     international = cleaned.startswith("+")
     digits = cleaned[1:] if international else cleaned
-    if not digits.isdigit() or not (3 <= len(digits) <= 20):
+    if not digits.isdecimal() or not (3 <= len(digits) <= 20):
         raise Air4GError(
             ErrorCode.VALIDATION_ERROR,
             f"Invalid recipient phone number {recipient!r}: expected 3-20 digits (optional leading '+').",

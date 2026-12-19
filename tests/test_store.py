@@ -186,6 +186,8 @@ def test_incomplete_udh_ref_collision_with_distinct_scts_never_mixes_messages(tm
         m_trunc, _ = store.ingest_inbound_pdu(trunc_dec, storage="CMT")
         assert m_trunc["complete"] is False
         assert m_trunc["otp_verified"] is False
+        assert m_trunc["_event"]["kind"] == "sms.partial"
+        assert m_trunc["_event"]["payload"]["complete"] is False
 
         # Opening a second StateStore instance MUST NOT mutate an in-flight 'sending'/'submitting' SMS!
         out2, _ = store.create_outbound_sms("10086", "inflight", encode_submit_pdus("10086", "inflight"), idempotency_key="k2")
@@ -200,5 +202,79 @@ def test_incomplete_udh_ref_collision_with_distinct_scts_never_mixes_messages(tm
         # Idempotency key mismatch on recipient/text rejected with 409
         with pytest.raises(Air4GError):
             store.create_outbound_sms("10010", "different", encode_submit_pdus("10010", "different"), idempotency_key="k2")
+    finally:
+        store.close()
+
+
+def test_read_and_search_only_match_visible_messages_and_literal_text(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "sms.db")
+    try:
+        parts = encode_submit_pdus("10086", "甲" * 72)
+        first, last = [decode_pdu(_build_deliver_pdu_from_submit(p.pdu_hex)) for p in parts]
+        hidden, _ = store.ingest_inbound_pdu(first)
+        assert store.mark_sms_read(mark_all=True) == 0
+        visible, _ = store.ingest_inbound_pdu(last)
+        assert visible["id"] == hidden["id"] and not visible["is_read"]
+        assert store.mark_sms_read([visible["id"]]) == 1
+        assert store.mark_sms_read([visible["id"]]) == 0
+
+        text = "余量 50%!_"
+        single = encode_submit_pdus("10086", text)[0]
+        expected, _ = store.ingest_inbound_pdu(decode_pdu(_build_deliver_pdu_from_submit(single.pdu_hex)))
+        for term in ("%", "_", "%!_"):
+            assert store.list_sms(search=term)["total"] == 1
+            assert store.find_matching_inbound_sms(keyword=term)["id"] == expected["id"]
+        assert store.find_matching_inbound_sms(sender="%") is None
+    finally:
+        store.close()
+
+
+def test_incomplete_multipart_event_and_conflict_survive_late_parts(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "sms.db")
+    try:
+        def part(letter: str, index: int, ref: int):
+            p = encode_submit_pdus("10086", letter * 67 + "验证码 654321", udh_ref=ref)[index]
+            return decode_pdu(_build_deliver_pdu_from_submit(p.pdu_hex))
+
+        store.ingest_inbound_pdu(part("甲", 0, 1))
+        truncated = part("甲", 1, 1)
+        msg, notify = store.ingest_inbound_pdu(decode_pdu(truncated.raw_hex[:-4]))
+        assert notify and msg["status"] == "partial"
+        assert msg["_event"] == store.list_events(limit=1)[0]
+        assert msg["_event"]["kind"] == "sms.partial"
+        assert msg["otp_code"] is None
+
+        # 两个不同首片都缺第二片，同一引用号和时间戳下无法判定归属。
+        store.ingest_inbound_pdu(part("甲", 0, 2))
+        store.ingest_inbound_pdu(part("乙", 0, 2))
+        ambiguous, _ = store.ingest_inbound_pdu(part("乙", 1, 2))
+        assert ambiguous["conflict"]
+        result, _ = store.ingest_inbound_pdu(part("丙", 0, 2))
+        assert result["conflict"] and not result["complete"]
+        assert not result["otp_verified"] and result["otp_code"] is None
+    finally:
+        store.close()
+
+
+def test_outbound_empty_key_retry_and_restart_after_confirmation(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "sms.db")
+    try:
+        text = "甲" * 72
+        parts = encode_submit_pdus("10086", text)
+        for key in ("", "", "resend"):
+            record, duplicate = store.create_outbound_sms("10086", text, parts, idempotency_key=key)
+            assert not duplicate
+            settled = store.finalize_outbound_sms(record["id"], "failed")
+            assert [s["status"] for s in settled["segments"]] == ["failed", "failed"]
+
+        updated = encode_submit_pdus("10086", text, udh_ref=9)
+        retry, duplicate = store.create_outbound_sms("10086", text, updated, idempotency_key="resend")
+        assert not duplicate and retry["id"] == record["id"]
+        for p in updated:
+            store.update_outbound_segment(retry["id"], p.part_no, "sent", mr=42)
+        assert store.recover_interrupted_outbound() == 1
+        confirmed, duplicate = store.create_outbound_sms("10086", text, parts, idempotency_key="resend")
+        assert duplicate and confirmed["status"] == "sent"
+        assert [s["udh_ref"] for s in confirmed["segments"]] == [9, 9]
     finally:
         store.close()

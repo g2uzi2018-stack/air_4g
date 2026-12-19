@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -229,6 +228,37 @@ def test_cross_datadir_hardware_lock_and_ipv6_url(tmp_path: Path) -> None:
         l1.release()
 
 
+def test_modem_storage_and_mqtt_events_without_http(tmp_path: Path) -> None:
+    async def run() -> None:
+        sim = SimulatedAir780E()
+        cfg = Settings(data_dir=tmp_path, hardware_lock_path=tmp_path / "hw.lock")
+        store = StateStore(cfg.db_path)
+        modem = Air780EModem(cfg, store, transport_factory=lambda: ("COM_SIM", sim.transport))
+        try:
+            await modem.start()
+            q = modem.subscribe_events()
+            result = await modem.mqtt_publish("topic", "hello")
+            event = q.get_nowait()
+            assert event == store.list_events(limit=1)[0]
+            assert event["kind"] == "mqtt.outbound"
+            assert event["payload"]["mqtt_message_id"] == result["id"]
+            assert "_event" not in result
+
+            sim.transport.feed(b'+MSUB: "topic",3 byte,a\x00b\r\n')
+            received = await asyncio.wait_for(q.get(), timeout=1)
+            persisted = store.list_events(limit=1)[0]
+            assert received["kind"] == "mqtt.inbound"
+            assert received["id"] == persisted["id"]
+            assert received["created_at"] == persisted["created_at"]
+            assert received["payload"]["payload_b64"] == "YQBi"
+            modem.unsubscribe_events(q)
+        finally:
+            await modem.stop()
+            store.close()
+
+    asyncio.run(run())
+
+
 def test_full_gateway_rest_mcp_harvest_wait_and_sandboxes(tmp_path: Path) -> None:
     async def run() -> None:
         sim = SimulatedAir780E()
@@ -372,6 +402,14 @@ def test_full_gateway_rest_mcp_harvest_wait_and_sandboxes(tmp_path: Path) -> Non
                     )
                 ).json()
                 assert val_err_rpc["result"]["isError"] is True
+
+                # 漏传 content 时不能把原文件覆盖成空文件。
+                missing_content = await ac.post("/mcp", json={
+                    "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                    "params": {"name": "flash_fs", "arguments": {"action": "write", "filename": "ai_state.json"}},
+                })
+                assert missing_content.json()["result"]["isError"] is True
+                assert sim.fs_files["ai_state.json"] == b'{"k":1}'
 
                 # 9. Bracketed IPv6 Host header [::1]:8780 accepted!
                 v6_health = await ac.get("/api/health", headers={"Host": "[::1]:8780"})

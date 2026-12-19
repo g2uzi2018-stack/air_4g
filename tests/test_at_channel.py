@@ -174,10 +174,31 @@ def test_crlf_injection_rejected() -> None:
     asyncio.run(run())
 
 
+def test_interleaved_cmti_and_missing_cmt_payload_preserve_at_response() -> None:
+    async def run() -> None:
+        def on_write(data: bytes, tr: ScriptedTransport) -> None:
+            tr.feed_fragmented(b'+CMT: "",2\r\n+CMTI: "SM",3\r\n001122\r\n+CMT: "",2\r\nOK\r\n')
+
+        urcs: list[UrcEvent] = []
+        tr = ScriptedTransport(on_write)
+        ch = AtChannel(lambda: ("COM_TEST", tr), on_urc=urcs.append)
+        await ch.open()
+        try:
+            response = await ch.execute("AT")
+            assert not response.lines
+            assert [ev.kind for ev in urcs] == ["cmti", "cmt"]
+            assert urcs[1].payload_text == "001122"
+        finally:
+            await ch.close()
+
+    asyncio.run(run())
+
+
 def test_fsread_preserves_leading_crlf_and_resync_is_non_recursive() -> None:
     from air4g.at_channel import redact_at_command
 
     assert "secret" not in redact_at_command('AT+MCONFIG="cid,one","user,two","secret"')
+    assert "example.com" not in redact_at_command('AT+HTTPPARA="URL","https://example.com/"')
 
     async def run() -> None:
         # 1. File content starts with \r\n AND mimics +MSUB:, with a real +CMTI arriving right before +FSREAD:!

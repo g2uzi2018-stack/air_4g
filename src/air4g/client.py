@@ -42,18 +42,22 @@ class DaemonClient:
     def _client(self, timeout: float) -> httpx.Client:
         return httpx.Client(headers=self._headers, timeout=timeout, trust_env=not self.is_local_target)
 
-    def is_healthy(self, timeout: float = 1.2) -> bool:
+    def _health(self, timeout: float) -> dict[str, Any] | None:
         try:
             with self._client(timeout) as c:
                 r = c.get(f"{self.base_url}/api/health")
-                return r.status_code == 200 and r.json().get("ok") is True
+                payload = r.json() if r.status_code == 200 else None
+                return payload if isinstance(payload, dict) and payload.get("ok") is True else None
         except Exception:
-            return False
+            return None
+
+    def is_healthy(self, timeout: float = 1.2) -> bool:
+        return self._health(timeout) is not None
 
     def ensure_running(self, startup_timeout: float = 10.0) -> dict[str, Any]:
-        if self.is_healthy():
-            with self._client(2.0) as c:
-                return c.get(f"{self.base_url}/api/health").json()
+        health = self._health(1.2)
+        if health is not None:
+            return health
 
         if not self.auto_start or not self.is_local_target:
             raise Air4GError(
@@ -67,9 +71,9 @@ class DaemonClient:
         deadline = time.monotonic() + startup_timeout
         while time.monotonic() < deadline:
             time.sleep(0.25)
-            if self.is_healthy(timeout=1.0):
-                with self._client(2.0) as c:
-                    return c.get(f"{self.base_url}/api/health").json()
+            health = self._health(1.0)
+            if health is not None:
+                return health
 
         raise Air4GError(
             ErrorCode.DAEMON_UNAVAILABLE,

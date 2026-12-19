@@ -286,7 +286,8 @@ async function refreshStatus() {
     setText("vCell", `${cell.cell_id_hex || "-"} / TAC ${cell.tac_hex || "-"}`);
     setText("vIpv4", (s.pdp_context || {}).pdp_ipv4);
     const rndis = s.host_rndis || {};
-    setText("vRndis", s.rndis_enabled_on_modem ? `已开启 (${rndis.alias || "RNDIS"})` : "已关闭");
+    setText("vRndis", s.rndis_enabled_on_modem == null ? "未知" :
+      (s.rndis_enabled_on_modem ? `已开启 (${rndis.alias || "RNDIS"})` : "已关闭"));
     const st = s.sms_storage || {};
     setText("vSimSlots", `SM ${st.sm_used ?? 0}/${st.sm_total ?? 60} | ME ${st.me_used ?? 0}/${st.me_total ?? 10}`);
     const db = s.db_stats || {};
@@ -373,16 +374,17 @@ function prependEvent(ev) {
   while (list.children.length > 40) list.removeChild(list.lastChild);
 }
 
-async function loadInitialEvents() {
-  const res = await api("GET", "/api/events?limit=20");
-  const items = (res.items || []).slice().reverse();
-  for (const ev of items) prependEvent(ev);
-}
-
-function connectSse() {
+async function connectSse() {
+  // 历史请求完成后再建流，读取失败时仍从当前时刻接收新事件。
+  let url = "/api/events/stream";
+  const res = await api("GET", "/api/events?limit=20").catch(() => null);
+  if (res?.ok) {
+    for (const ev of res.items.slice().reverse()) prependEvent(ev);
+    url += `?since_id=${res.items[0]?.id ?? 0}`;
+  }
   const tok = getApiToken();
   if (tok) saveApiToken(tok);
-  const es = new EventSource("/api/events/stream");
+  const es = new EventSource(url);
   es.onopen = () => {
     $("sseBadge").textContent = "SSE 实时监听中";
     $("sseBadge").className = "badge ok";
@@ -394,12 +396,14 @@ function connectSse() {
   es.onmessage = (e) => {
     try { prependEvent(JSON.parse(e.data)); } catch (_) {}
   };
-  for (const evtName of ["sms.received", "sms.partial", "sms.sent", "modem.connected", "modem.disconnected", "mqtt.inbound", "network.urc"]) {
+  for (const evtName of ["sms.received", "sms.partial", "sms.sent", "sms.failed", "sms.unknown",
+    "modem.connected", "modem.disconnected", "mqtt.connected", "mqtt.inbound", "mqtt.outbound",
+    "network.urc", "clock.nitz", "call.urc", "rndis.changed"]) {
     es.addEventListener(evtName, (e) => {
       try {
         prependEvent(JSON.parse(e.data));
         if (evtName.startsWith("sms.")) { refreshSms(); refreshStatus(); }
-        if (evtName.startsWith("modem.")) refreshStatus();
+        if (evtName.startsWith("modem.") || evtName === "rndis.changed") refreshStatus();
       } catch (_) {}
     });
   }
@@ -450,10 +454,10 @@ $("btnHttp").onclick = async () => {
   $("toolOut").textContent = JSON.stringify(await api("POST", "/api/net/http", { url, method: "GET" }), null, 2);
 };
 
-refreshStatus();
-refreshSms();
-loadInitialEvents();
-connectSse();
+connectSse().catch((err) => {
+  $("sseBadge").textContent = `SSE 未连接 (${err.message})`;
+  $("sseBadge").className = "badge err";
+}).finally(() => { refreshStatus(); refreshSms(); });
 </script>
 </body>
 </html>

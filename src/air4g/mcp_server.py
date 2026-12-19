@@ -56,7 +56,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "unread_only": {"type": "boolean", "default": False},
                 "search": {"type": "string", "description": "Full-text or OTP search substring"},
                 "since_id": {"type": "integer", "default": 0},
-                "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+                "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 200},
                 "offset": {"type": "integer", "default": 0, "minimum": 0},
             },
             "additionalProperties": False,
@@ -210,10 +210,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "username": {"type": "string", "default": ""},
                 "password": {"type": "string", "default": ""},
                 "topic": {"type": "string"},
-                "message": {"type": "string"},
+                "message": {"type": "string", "description": "Required for publish. Use an empty string for an empty payload."},
                 "qos": {"type": "integer", "default": 0},
                 "since_id": {"type": "integer", "default": 0},
-                "limit": {"type": "integer", "default": 30},
+                "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 200},
             },
             "required": ["action"],
             "additionalProperties": False,
@@ -227,7 +227,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "action": {"type": "string", "enum": ["list", "read", "write", "delete"]},
                 "filename": {"type": "string", "description": "Must match ^ai_[A-Za-z0-9._-]{1,28}$"},
-                "content": {"type": "string"},
+                "content": {"type": "string", "description": "Required for write. Use an empty string to clear a file."},
             },
             "required": ["action"],
             "additionalProperties": False,
@@ -241,7 +241,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "since_id": {"type": "integer", "default": 0},
                 "kind": {"type": "string"},
-                "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 500},
+                "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
             },
             "additionalProperties": False,
         },
@@ -271,10 +271,15 @@ class McpDispatcher:
 
         req_id = msg.get("id")
         method = msg.get("method", "")
-        params = msg.get("params") or {}
+        params = msg.get("params")
+        if params is None:
+            params = {}
 
         if "id" not in msg:
             return None
+
+        if method in ("initialize", "tools/call") and not isinstance(params, dict):
+            return self._err(req_id, -32602, "Expected a params object")
 
         if method == "initialize":
             client_ver = str(params.get("protocolVersion", ""))
@@ -307,7 +312,11 @@ class McpDispatcher:
 
         if method == "tools/call":
             tool_name = params.get("name", "")
-            args = params.get("arguments") or {}
+            args = params.get("arguments")
+            if args is None:
+                args = {}
+            if not isinstance(args, dict):
+                return self._err(req_id, -32602, "Expected an arguments object")
             return await self._call_tool(req_id, tool_name, args)
 
         return self._err(req_id, -32601, f"Method not found: {method}")
@@ -347,7 +356,7 @@ class McpDispatcher:
     @staticmethod
     def _unwrap_response(r: httpx.Response) -> tuple[dict[str, Any], bool]:
         payload = r.json()
-        if r.status_code >= 400 or payload.get("ok") is False:
+        if r.status_code >= 400:
             if "error" not in payload:
                 payload = {
                     "ok": False,
@@ -358,7 +367,8 @@ class McpDispatcher:
                     },
                 }
             return payload, True
-        return payload, False
+        # 蜂窝 HTTP 的目标站点可能返回错误状态，保留其状态码和正文。
+        return payload, payload.get("ok") is False
 
     async def _dispatch_rest(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         if name == "get_capabilities":
@@ -434,7 +444,7 @@ class McpDispatcher:
             return self._unwrap_response(await self._http.post("/api/net/http", json=args, timeout=tm + 15.0))
         if name == "set_rndis":
             return self._unwrap_response(
-                await self._http.post("/api/net/rndis", json={"enabled": bool(args["enabled"])}, timeout=15.0)
+                await self._http.post("/api/net/rndis", json={"enabled": args["enabled"]}, timeout=15.0)
             )
         if name == "mqtt_action":
             act = args.get("action")
@@ -450,7 +460,7 @@ class McpDispatcher:
             elif act == "publish":
                 r = await self._http.post(
                     "/api/mqtt/publish",
-                    json={"topic": args.get("topic", ""), "message": args.get("message", ""), "qos": args.get("qos", 0)},
+                    json={"topic": args.get("topic", ""), "message": args.get("message"), "qos": args.get("qos", 0)},
                     timeout=25.0,
                 )
             elif act == "messages":
@@ -474,7 +484,7 @@ class McpDispatcher:
                 return self._unwrap_response(
                     await self._http.post(
                         "/api/fs/write",
-                        json={"filename": safe_name, "content": args.get("content", "")},
+                        json={"filename": safe_name, "content": args.get("content")},
                         timeout=20.0,
                     )
                 )
@@ -514,10 +524,10 @@ async def run_stdio_mcp(settings: Settings | None = None, *, client: DaemonClien
     ) as ac:
         dispatcher = McpDispatcher(ac)
 
-        def read_next_frame() -> tuple[dict[str, Any] | list[Any] | None, bool]:
+        def read_next_frame() -> tuple[Any, bool] | None:
             first = sys.stdin.buffer.readline()
             if not first:
-                return None, False
+                return None
             stripped = first.strip()
             if not stripped:
                 return {}, False
@@ -541,12 +551,13 @@ async def run_stdio_mcp(settings: Settings | None = None, *, client: DaemonClien
 
         while True:
             try:
-                parsed, use_cl = await asyncio.to_thread(read_next_frame)
-            except json.JSONDecodeError as exc:
+                frame = await asyncio.to_thread(read_next_frame)
+            except ValueError as exc:
                 write_frame({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}, False)
                 continue
-            if parsed is None:
+            if frame is None:
                 break
+            parsed, use_cl = frame
             if parsed == {}:
                 continue
 

@@ -178,3 +178,5 @@ def test_otp_extraction_and_phone_normalization() -> None:
 def test_invalid_recipient_rejected() -> None:
     with pytest.raises(Air4GError):
         encode_submit_pdus("abc-invalid", "hello")
+    with pytest.raises(Air4GError):
+        encode_submit_pdus("1008²", "hello")
