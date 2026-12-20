@@ -32,7 +32,7 @@ def _run_client_call(as_json: bool, fn) -> None:
 
 
 @click.group()
-@click.option("--base-url", envvar="AIR4G_BASE_URL", default=None, help="Daemon HTTP URL (default http://127.0.0.1:8780)")
+@click.option("--base-url", envvar="AIR4G_BASE_URL", default=None, help="Client URL (default http://127.0.0.1:8780)")
 @click.option("--token", envvar="AIR4G_API_TOKEN", default=None, help="Optional API Bearer token")
 @click.option("--no-auto-start", is_flag=True, help="Do not auto-spawn background daemon if offline")
 @click.pass_context
@@ -47,7 +47,7 @@ def cli(ctx: click.Context, base_url: str | None, token: str | None, no_auto_sta
 
 
 @cli.command()
-@click.option("--host", default=None, help="Bind host (default 127.0.0.1)")
+@click.option("--host", default=None, help="Bind host (AIR4G_HOST, default 0.0.0.0)")
 @click.option("--port", type=int, default=None, help="Bind HTTP port (default 8780)")
 @click.option("--serial-port", default=None, help="Explicit COM port (auto-detects VID_19D1&PID_0001 MI_02 by default)")
 @click.pass_context

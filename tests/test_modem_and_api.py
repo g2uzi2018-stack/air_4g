@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
 
 from air4g.api import create_app
+from air4g.client import DaemonClient
 from air4g.config import Settings
 from air4g.discovery import PortCandidate, select_at_port
 from air4g.errors import Air4GError, ErrorCode
@@ -210,6 +212,19 @@ def test_mi04_diagnostic_port_strictly_forbidden() -> None:
     assert exc_unv.value.code == ErrorCode.MODEM_DISCONNECTED
 
 
+def test_default_lan_bind_with_local_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("AIR4G_HOST", "AIR4G_HTTP_PORT", "AIR4G_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = Settings(data_dir=tmp_path)
+    client = DaemonClient(cfg)
+    assert cfg.host == "0.0.0.0"
+    assert client.base_url == "http://127.0.0.1:8780"
+    with patch("air4g.client.subprocess.Popen") as spawn:
+        client._spawn_detached_daemon()
+    cmd = spawn.call_args.args[0]
+    assert cmd[cmd.index("--host") + 1] == "0.0.0.0"
+
+
 def test_cross_datadir_hardware_lock_and_ipv6_url(tmp_path: Path) -> None:
     from air4g.modem import InstanceLock
 
@@ -266,7 +281,8 @@ def test_full_gateway_rest_mcp_harvest_wait_and_sandboxes(tmp_path: Path) -> Non
         sim.preload_sms("ME", 1, "10086", "尊敬的客户，您本月流量充足。")
         sim.preload_sms("SM", 2, "+8613811112222", "【OpenAI】您的登录验证码是 918273。")
 
-        cfg = Settings(data_dir=tmp_path / "data", hardware_lock_path=tmp_path / "hw.lock")
+        # 本用例验证显式回环监听时的 Host 检查，默认局域网监听不触发该中间件。
+        cfg = Settings(host="127.0.0.1", data_dir=tmp_path / "data", hardware_lock_path=tmp_path / "hw.lock")
         store = StateStore(cfg.db_path)
         modem = Air780EModem(cfg, store, transport_factory=lambda: ("COM_SIM", sim.transport))
         await modem.start()

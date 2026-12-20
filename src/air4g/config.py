@@ -44,7 +44,7 @@ class Settings:
     hardware_lock_path: Path = field(default_factory=_default_hardware_lock_path)
     serial_port: str | None = field(default_factory=lambda: os.environ.get("AIR4G_PORT") or None)
     baudrate: int = field(default_factory=lambda: int(os.environ.get("AIR4G_BAUDRATE", "115200")))
-    host: str = field(default_factory=lambda: os.environ.get("AIR4G_HOST", "127.0.0.1"))
+    host: str = field(default_factory=lambda: os.environ.get("AIR4G_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: int(os.environ.get("AIR4G_HTTP_PORT", "8780")))
     api_token: str | None = field(default_factory=lambda: os.environ.get("AIR4G_API_TOKEN") or None)
     keep_sms_on_sim: bool = field(

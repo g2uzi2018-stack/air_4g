@@ -42,11 +42,31 @@ python -m pip install -e .
 air4g serve
 ```
 
-- Web 实时监控与调试台：`http://127.0.0.1:8780/`
-- OpenAPI 交互文档：`http://127.0.0.1:8780/docs`
-- Streamable HTTP MCP 端点：`POST http://127.0.0.1:8780/mcp`
+默认监听所有 IPv4 接口（`0.0.0.0:8780`）。局域网访问时，将 `<设备IP>` 替换为运行守护进程的设备在局域网中的 IPv4 地址。若在 Windows 上运行，需在防火墙放行入站 TCP 8780。
 
-运行 `air4g mcp` 或发起 CLI 业务请求时，若本机回环地址上的服务不可用，客户端默认尝试后台启动守护进程。关闭客户端不会停止后台服务。用 `air4g --no-auto-start status --json` 可仅连接已有服务。非回环地址不会自动启动。守护进程持有独占锁，模块未就绪时会在后台重连，`/api/health` 的 `ok` 表示服务可用，模块状态看 `modem_connected`。
+| 入口 | 本机 | 局域网 |
+| --- | --- | --- |
+| Web 控制台 | `http://127.0.0.1:8780/` | `http://<设备IP>:8780/` |
+| OpenAPI 交互文档 | `http://127.0.0.1:8780/docs` | `http://<设备IP>:8780/docs` |
+| Streamable HTTP MCP | `POST http://127.0.0.1:8780/mcp` | `POST http://<设备IP>:8780/mcp` |
+
+**未设密码且监听 `0.0.0.0` 时，能访问该端口的局域网客户端可直接读取和发送短信。在本机或局域网内的其他设备上，浏览器打开的任意网页也可能代为读取和发送短信。**
+
+建议设置 `AIR4G_API_TOKEN` 作为网页登录密码（同时用于 CLI/MCP 客户端），可阻止恶意网页借浏览器跨站调用需要认证的接口。**密码只用 ASCII 字符，含中文会导致网页无法登录。**
+
+自动启动的守护进程使用发起请求的 CLI/MCP 客户端自己的 `AIR4G_API_TOKEN`。如果只在某个终端临时设置密码，其他未设置密码的客户端可能启动无密码服务。建议将该变量设为用户级或系统级环境变量。Windows 可用以下命令为当前用户设置，先将占位符替换为自己的密码。
+
+```powershell
+setx AIR4G_API_TOKEN "<你的密码>"
+```
+
+执行 `setx` 后，重新打开 PowerShell 并重启 MCP 客户端以读取新值。在新终端中运行 `air4g serve` 启动服务。
+
+启用后，在控制台登录框输入密码并按回车。页头的“退出登录”会清除当前标签页保存的密码和 SSE 使用的 Cookie。未设置密码时直接进入控制台。
+
+仅需本机访问时，设置 `AIR4G_HOST=127.0.0.1` 后重启，或运行 `air4g serve --host 127.0.0.1`。Host 和 Origin 检查仅在绑定回环地址时生效。
+
+运行 `air4g mcp` 或发起 CLI 业务请求时，客户端默认连接 `http://127.0.0.1:8780`。若回环地址上的服务不可用，客户端默认尝试后台启动守护进程。`AIR4G_HOST`（默认 `0.0.0.0`）与连接目标相同或为同地址族的通配地址时，守护进程按该配置监听，否则监听连接目标地址。目标为 `localhost` 时，默认仍监听 `0.0.0.0`。关闭客户端不会停止后台服务。用 `air4g --no-auto-start status --json` 可仅连接已有服务。非回环地址不会自动启动。守护进程持有独占锁，模块未就绪时会在后台重连，`/api/health` 的 `ok` 表示服务可用，模块状态看 `modem_connected`。
 
 启动前通过环境变量配置，已运行的守护进程需要重启才会读取新值。
 
@@ -55,8 +75,9 @@ air4g serve
 | `AIR4G_DATA_DIR` | 源码或可编辑安装默认用仓库 `data/`，普通安装默认用用户目录下的 `.air4g/`。其中 `air4g.db` 保存短信、MQTT 消息和事件，自动启动日志为 `daemon.log` |
 | `AIR4G_PORT`、`AIR4G_BAUDRATE` | 默认自动选择 AT 串口，波特率为 115200。指定串口时仍须是枚举到的 Air780E `MI_02` 或 `MI_06`，也可用 `air4g serve --serial-port` 指定 |
 | `AIR4G_HARDWARE_LOCK` | 硬件独占锁路径，默认使用系统临时目录下的 `air4g-hw-19d1-0001.lock`。同一模块的守护进程应共用此路径，与数据目录无关 |
-| `AIR4G_HOST`、`AIR4G_HTTP_PORT`、`AIR4G_BASE_URL` | 默认监听 `127.0.0.1:8780`，客户端可用 `AIR4G_BASE_URL` 或 `air4g --base-url ...` 指定服务地址 |
-| `AIR4G_API_TOKEN` | 默认未设置。启用后客户端通过 Bearer 头认证，Web 控制台首次访问时提示输入，SSE 使用同站 Cookie |
+| `AIR4G_HOST`、`AIR4G_HTTP_PORT` | 默认监听 `0.0.0.0:8780`，`air4g serve --host ... --port ...` 可覆盖环境变量 |
+| `AIR4G_BASE_URL` | 指定客户端连接地址，`air4g --base-url ...` 优先于该变量。自动启动时沿用连接地址中指定的端口 |
+| `AIR4G_API_TOKEN` | 默认未设置。启用后用作网页登录密码，客户端通过 Bearer 头认证，SSE 使用 `SameSite=Strict` Cookie |
 | `AIR4G_KEEP_SMS_ON_SIM` | 默认关闭，设为 `1`、`true` 或 `yes` 后仍入库，但不自动删除 `SM` 和 `ME` 的记录 |
 | `AIR4G_HARVEST_INTERVAL`、`AIR4G_MULTIPART_TIMEOUT`、`AIR4G_MULTIPART_WINDOW` | 周期扫描间隔、缺片转为可见的等待时间、允许补片的时间窗口，单位秒，分别默认 45、45、600。后台约每 5 秒或收到通知时检查 |
 

@@ -3,225 +3,288 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Air780E 4G AI Gateway Console</title>
+<title>Air780E 4G 网关控制台</title>
 <style>
   :root {
-    --bg: #0b1020;
-    --panel: #131a2e;
-    --border: #23304f;
-    --text: #e6edf7;
-    --muted: #8ea0c0;
-    --accent: #38bdf8;
-    --ok: #22c55e;
-    --warn: #f59e0b;
-    --err: #ef4444;
+    --ink: #20262e;
+    --muted: #586574;
+    --line: #dfe3e7;
+    --soft: #f6f7f9;
+    --blue: #235da4;
+    --ok: #306e51;
+    --warn: #865b1d;
+    --err: #a13e3e;
+    --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
+    --pad: 20px;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 20px;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    line-height: 1.45;
+    color: var(--ink);
+    background: var(--soft);
+    font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 16px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--border);
+  h1, h2, pre { margin: 0; }
+  h1, h2, button, .bar, .status, .tools, .filter, a {
+    display: flex; align-items: center; gap: 8px;
   }
-  h1 { font-size: 1.25rem; margin: 0; display: flex; align-items: center; gap: 10px; }
-  .badge {
-    font-size: 0.75rem;
-    padding: 3px 8px;
-    border-radius: 999px;
-    background: #1e293b;
-    border: 1px solid var(--border);
+  h1 { font-size: 18px; font-weight: 600; gap: 10px; }
+  h2 { font-size: 16px; font-weight: 600; }
+  svg {
+    width: 16px; height: 16px; flex: none; fill: none;
+    stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
   }
-  .badge.ok { color: var(--ok); border-color: #166534; }
-  .badge.err { color: var(--err); border-color: #991b1b; }
-  .badge.warn { color: var(--warn); border-color: #92400e; }
+  h1 svg { width: 28px; height: 28px; color: var(--blue); }
+  header { background: white; border-bottom: 1px solid var(--line); }
+  .wrap { width: min(calc(100% - 48px), 1440px); margin: auto; }
+  .bar { flex-wrap: wrap; justify-content: space-between; }
+  header .bar { min-height: 66px; padding-block: 12px; }
+  .status { flex-wrap: wrap; gap: 10px 18px; }
+  .tools { flex-wrap: wrap; gap: 12px; }
+  #btnLogout[hidden], #loginForm, .login header, .login main.wrap { display: none; }
+  body.login { display: grid; min-height: 100vh; place-items: center; }
+  .login #loginForm {
+    display: grid; gap: 16px; padding: 24px; width: min(340px, calc(100vw - 32px));
+  }
+  #loginForm h1 { font-size: 18px; }
+  #loginError { margin-top: -8px; color: var(--err); font-size: 13px; }
+  #loginError:empty { display: none; }
+  a { font-size: 13px; color: var(--muted); text-decoration: none; gap: 4px; }
+  a:hover { color: var(--blue); text-decoration: underline; }
+  .badge { color: var(--muted); font-weight: 500; }
+  .badge.ok { color: var(--ok); }
+  .badge.warn { color: var(--warn); }
+  .badge.err { color: var(--err); }
+  .bar .badge { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+  .bar .badge::before {
+    content: ""; flex: none; width: 7px; height: 7px; border-radius: 4px; background: currentColor;
+  }
   .alert {
-    display: none;
-    padding: 10px 14px;
-    margin-bottom: 16px;
-    border-radius: 8px;
-    background: rgba(245, 158, 11, 0.12);
-    border: 1px solid rgba(245, 158, 11, 0.45);
-    color: #fcd34d;
-    font-size: 0.86rem;
+    display: none; padding: 10px var(--pad); color: var(--warn);
+    background: #fdf7eb; border: 1px solid #e5d5b7; border-radius: 4px;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-    gap: 12px;
-    margin-bottom: 16px;
+  main.wrap { display: grid; gap: 18px; padding-block: 20px 32px; }
+  .panel { min-width: 0; background: white; border: 1px solid var(--line); border-radius: 5px; }
+  .overview {
+    display: grid; grid-template-columns: 29.5fr 27fr 22.5fr 21fr; row-gap: 9px;
+    padding-block: 18px;
   }
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 14px;
+  .overview section {
+    display: grid; grid-row: span 5; grid-template-rows: subgrid;
+    min-width: 0; padding-inline: var(--pad); row-gap: 9px;
   }
-  .card h3 {
-    margin: 0 0 8px 0;
-    font-size: 0.82rem;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--muted);
+  .overview section + section { border-left: 1px solid var(--line); }
+  .overview h2 { font-size: 14px; margin-bottom: 3px; }
+  .overview svg { color: var(--blue); width: 17px; height: 17px; }
+  .kv { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
+  .kv span:first-child { color: var(--muted); flex: none; }
+  .kv span:last-child { text-align: right; font-family: var(--mono); }
+  .columns { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(420px, 1fr); align-items: start; gap: 18px; }
+  .side { display: flex; flex-direction: column; min-width: 0; gap: 18px; }
+  .panel .bar { min-height: 58px; padding: 11px var(--pad); border-bottom: 1px solid var(--line); }
+  input, button {
+    min-width: 0; height: 36px; padding: 0 11px; border: 1px solid #c7cdd4;
+    border-radius: 4px; font: inherit; color: inherit; background: white;
   }
-  .kv { font-size: 0.86rem; margin: 4px 0; display: flex; justify-content: space-between; gap: 8px; }
-  .kv span:last-child { font-family: ui-monospace, Consolas, monospace; text-align: right; word-break: break-all; }
-  .main-cols {
-    display: grid;
-    grid-template-columns: 1.35fr 1fr;
-    gap: 16px;
+  input { width: 100%; }
+  input::placeholder { color: #727d89; font-family: system-ui, sans-serif; }
+  #smsTo, #diagTarget { font-family: var(--mono); }
+  button { cursor: pointer; justify-content: center; white-space: nowrap; font-size: 13px; font-weight: 500; gap: 6px; }
+  button:hover { border-color: #9aa6b2; background: var(--soft); }
+  button:active { background: #e9edf1; }
+  button.primary { background: var(--blue); color: white; border-color: var(--blue); }
+  button.primary:enabled:hover { background: #194b85; }
+  button:disabled { color: #68737f; border-color: #d9dee3; background: #e8ebee; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .compose, .diagnostics { display: grid; gap: 10px; padding: 16px var(--pad); align-items: end; }
+  .compose { grid-template-columns: 24% 1fr auto; }
+  #smsResult { grid-column: 1 / -1; font-size: 13px; }
+  #smsResult:empty { display: none; }
+  label { min-width: 0; }
+  label span { display: block; color: var(--muted); font-size: 13px; margin-bottom: 5px; }
+  .filter { padding: 12px var(--pad); border-block: 1px solid var(--line); background: var(--soft); flex-wrap: wrap; }
+  .search { position: relative; flex: 1; }
+  .search svg { position: absolute; left: 10px; top: 10px; color: var(--muted); }
+  .search input { padding-left: 33px; }
+  .sms-list, .event-list { overflow-y: auto; padding-inline: var(--pad); }
+  .sms-list { max-height: 470px; }
+  .sms-item { padding-block: 14px; }
+  .sms-item + .sms-item { border-top: 1px solid var(--line); }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; font: 12px/1.6 var(--mono); color: var(--muted); }
+  .meta time { margin-left: auto; }
+  .meta strong { font-size: 14px; color: var(--ink); }
+  .direction { font: 500 12px/1.7 system-ui, sans-serif; padding: 0 6px; background: #eef1f4; border-radius: 3px; }
+  .inbound .direction { color: var(--blue); background: #edf4fc; }
+  .unread .direction::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px;
+    vertical-align: middle; border-radius: 3px; background: currentColor;
   }
-  @media (max-width: 960px) { .main-cols { grid-template-columns: 1fr; } }
-  input, textarea, select, button {
-    font: inherit;
-    color: var(--text);
-    background: #0d1426;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 7px 10px;
+  .meta .badge { padding: 1px 6px; border-radius: 3px; background: #edf6f0; font-size: 14px; font-weight: 600; }
+  .meta .badge.warn { background: #fcf3e2; }
+  .sms-text { margin-top: 5px; white-space: pre-wrap; line-height: 1.7; }
+  .diagnostics { grid-template-columns: 1fr auto auto auto; gap: 8px; }
+  .out {
+    grid-column: 1 / -1; margin-top: 4px; background: var(--soft); padding: 12px;
+    border-radius: 4px; font: 13px/1.6 var(--mono); max-height: 210px; overflow: auto; white-space: pre-wrap;
   }
-  button {
-    cursor: pointer;
-    background: #1d4ed8;
-    border-color: #2563eb;
-    font-weight: 500;
+  .event-list { max-height: 420px; }
+  .event { padding-block: 12px; font-size: 13px; line-height: 1.6; }
+  .event + .event { border-top: 1px solid var(--line); }
+  .event .meta { margin-bottom: 4px; }
+  .event .meta span { font-size: 13px; color: var(--ink); }
+  .empty, .event-list:empty::before {
+    display: block; padding: 24px 0; text-align: center; font-size: 13px; color: var(--muted);
   }
-  button.secondary { background: #1e293b; border-color: var(--border); }
-  button:hover { opacity: 0.92; }
-  .row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-  .sms-list, .event-list {
-    max-height: 430px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+  .event-list:empty::before { content: "暂无事件"; }
+  @media (max-width: 1360px) {
+    :root { --pad: 16px; }
+    .wrap { width: calc(100% - 40px); }
+    .kv span:last-child { font-size: 12px; }
   }
-  .sms-item {
-    padding: 10px;
-    border-radius: 8px;
-    background: #0d1426;
-    border: 1px solid var(--border);
-    font-size: 0.88rem;
+  @media (max-width: 1230px) {
+    .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; row-gap: 0; }
+    .overview section { padding-block: 14px; }
+    .overview section:nth-child(odd) { border-left: 0; }
+    .overview section:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .kv span:last-child { font-size: 13px; }
   }
-  .sms-item.outbound { border-left: 3px solid var(--accent); }
-  .sms-item.inbound { border-left: 3px solid var(--ok); }
-  .sms-meta {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.76rem;
-    color: var(--muted);
-    margin-bottom: 5px;
-    gap: 8px;
+  @media (max-width: 1000px) {
+    .columns { grid-template-columns: minmax(0, 1fr); }
   }
-  .sms-text { white-space: pre-wrap; word-break: break-word; }
-  pre.out {
-    background: #090d19;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 10px;
-    font-size: 0.8rem;
-    max-height: 210px;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-all;
+  @media (max-width: 760px) {
+    :root { --pad: 14px; }
+    .wrap { width: calc(100% - 24px); }
+    main.wrap, .side { gap: 12px; }
+    main.wrap { padding-top: 12px; }
+    .columns { display: contents; }
+    .overview { order: 1; grid-template-columns: minmax(0, 1fr); }
+    .side { order: 2; }
+    .overview section + section { border: 0; border-top: 1px solid var(--line); }
+    .overview section { row-gap: 5px; }
+    .meta time { font-size: 11px; }
+  }
+  @media (max-width: 560px) {
+    h1 { flex-basis: 100%; font-size: 16px; gap: 6px; }
+    .tools { justify-content: space-between; gap: 8px; width: 100%; }
+    .compose { grid-template-columns: minmax(0, 1fr) auto; }
+    .compose label:first-child { grid-column: 1 / -1; }
+    .search { flex-basis: 100%; }
+    .filter button { flex: 1; }
+    .diagnostics { grid-template-columns: repeat(3, 1fr); }
+    #diagTarget { grid-column: 1 / -1; }
+    input, button { height: 40px; padding-inline: 8px; }
+    input { font-size: 16px; }
+    .search svg { top: 12px; }
+    .meta time { width: 100%; }
+    .meta { column-gap: 7px; }
+    .kv span:last-child { font-size: 12px; }
   }
 </style>
 </head>
 <body>
+<form id="loginForm" class="panel" aria-labelledby="loginTitle">
+  <h1 id="loginTitle">登录</h1>
+  <label><span>密码</span><input id="loginPassword" type="password" autocomplete="current-password" aria-describedby="loginError"></label>
+  <div id="loginError" role="alert"></div>
+  <button id="btnLogin" class="primary" type="submit">登录</button>
+</form>
 <header>
-  <h1>
-    <span>Air780E 4G AI Gateway</span>
-    <span id="connBadge" class="badge">检测中...</span>
-    <span id="sseBadge" class="badge">SSE 连接中</span>
-  </h1>
-  <div class="row" style="margin:0">
-    <button class="secondary" id="btnRefresh">刷新状态</button>
-    <button class="secondary" id="btnSyncSim">立即收割 SIM 短信</button>
-    <a href="/docs" target="_blank" style="color:var(--accent);font-size:0.86rem;align-self:center;text-decoration:none">OpenAPI /docs ↗</a>
+  <div class="wrap bar">
+    <div class="status">
+      <h1>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="9" r="2"/><path d="M8 5a5.7 5.7 0 0 0 0 8m8-8a5.7 5.7 0 0 1 0 8M5 2a10 10 0 0 0 0 14M19 2a10 10 0 0 1 0 14M8 22l4-11 4 11m-6-3h4"/></svg>
+        Air780E 4G 网关控制台
+      </h1>
+      <span id="connBadge" class="badge" role="status">检测中…</span>
+      <span id="sseBadge" class="badge" role="status">SSE 连接中</span>
+    </div>
+    <div class="tools">
+      <a href="/docs" target="_blank">OpenAPI 文档<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+      <button id="btnRefresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-15-3m-1 5a8 8 0 0 0 15 3"/></svg>刷新状态</button>
+      <button id="btnLogout" hidden>退出登录</button>
+    </div>
   </div>
 </header>
 
-<div id="hijackAlert" class="alert"></div>
-
-<section class="grid">
-  <div class="card">
-    <h3>模组与硬件</h3>
-    <div class="kv"><span>型号 / 固件</span><span id="vModel">-</span></div>
-    <div class="kv"><span>串口 / 代次</span><span id="vPort">-</span></div>
-    <div class="kv"><span>IMEI</span><span id="vImei">-</span></div>
-    <div class="kv"><span>芯片温度 / 电压</span><span id="vSensor">-</span></div>
-  </div>
-  <div class="card">
-    <h3>SIM 卡与运营商</h3>
-    <div class="kv"><span>运营商</span><span id="vCarrier">-</span></div>
-    <div class="kv"><span>注册状态</span><span id="vReg">-</span></div>
-    <div class="kv"><span>IMSI</span><span id="vImsi">-</span></div>
-    <div class="kv"><span>ICCID</span><span id="vIccid">-</span></div>
-  </div>
-  <div class="card">
-    <h3>射频与服务小区</h3>
-    <div class="kv"><span>CSQ / RSSI</span><span id="vCsq">-</span></div>
-    <div class="kv"><span>RSRP / RSRQ</span><span id="vRsrp">-</span></div>
-    <div class="kv"><span>EARFCN / PCI</span><span id="vPci">-</span></div>
-    <div class="kv"><span>CellID / TAC</span><span id="vCell">-</span></div>
-  </div>
-  <div class="card">
-    <h3>数据承载与存储</h3>
-    <div class="kv"><span>PDP IPv4</span><span id="vIpv4">-</span></div>
-    <div class="kv"><span>RNDIS 状态</span><span id="vRndis">-</span></div>
-    <div class="kv"><span>SIM 槽位 / 模块槽位</span><span id="vSimSlots">-</span></div>
-    <div class="kv"><span>本地库短信 (未读)</span><span id="vDbSms">-</span></div>
-  </div>
-</section>
-
-<section class="main-cols">
-  <div class="card">
-    <h3>短信中心 (SQLite 持久化 + PDU/UDH 重组 + OTP 提取)</h3>
-    <div class="row">
-      <input id="smsTo" placeholder="收件号码 (如 10086)" style="width:170px">
-      <input id="smsText" placeholder="输入短信内容 (支持中英文及超长短信自动分片)" style="flex:1">
-      <button id="btnSendSms">发送短信</button>
-    </div>
-    <div class="row">
-      <input id="smsSearch" placeholder="搜索号码 / 正文 / 验证码..." style="flex:1">
-      <button class="secondary" id="btnSearchSms">筛选</button>
-      <button class="secondary" id="btnMarkAllRead">全部标为已读</button>
-    </div>
-    <div id="smsList" class="sms-list"></div>
+<main class="wrap">
+  <div id="hijackAlert" class="alert" role="alert"></div>
+  <div class="overview panel">
+    <section>
+      <h2><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>模块与硬件</h2>
+      <div class="kv"><span>型号 / 固件</span><span id="vModel">-</span></div>
+      <div class="kv"><span>串口 / 代次</span><span id="vPort">-</span></div>
+      <div class="kv"><span>IMEI</span><span id="vImei">-</span></div>
+      <div class="kv"><span>温度 / 电压</span><span id="vSensor">-</span></div>
+    </section>
+    <section>
+      <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM9 10h6v7H9zM12 14v3"/></svg>SIM 卡与运营商</h2>
+      <div class="kv"><span>运营商</span><span id="vCarrier">-</span></div>
+      <div class="kv"><span>注册状态</span><span id="vReg">-</span></div>
+      <div class="kv"><span>IMSI</span><span id="vImsi">-</span></div>
+      <div class="kv"><span>ICCID</span><span id="vIccid">-</span></div>
+    </section>
+    <section>
+      <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-3m5 3v-8m5 8V8m5 12V3" stroke-width="2.6"/></svg>信号与服务小区</h2>
+      <div class="kv"><span>CSQ / RSSI</span><span id="vCsq">-</span></div>
+      <div class="kv"><span>RSRP / RSRQ</span><span id="vRsrp">-</span></div>
+      <div class="kv"><span>EARFCN / PCI</span><span id="vPci">-</span></div>
+      <div class="kv"><span>CellID / TAC</span><span id="vCell">-</span></div>
+    </section>
+    <section>
+      <h2><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>网络与存储</h2>
+      <div class="kv"><span>PDP IPv4</span><span id="vIpv4">-</span></div>
+      <div class="kv"><span>RNDIS</span><span id="vRndis">-</span></div>
+      <div class="kv"><span>短信槽位</span><span id="vSimSlots">-</span></div>
+      <div class="kv"><span>本地短信</span><span id="vDbSms">-</span></div>
+    </section>
   </div>
 
-  <div style="display:flex;flex-direction:column;gap:16px">
-    <div class="card">
-      <h3>4G 专属工具 (基站定位 / 蜂窝网络诊断)</h3>
-      <div class="row">
-        <button id="btnLocate">📍 基站定位 (LBS)</button>
-        <input id="diagTarget" value="223.5.5.5" placeholder="域名或 IP / URL" style="flex:1">
+  <div class="columns">
+    <section class="panel">
+      <div class="bar">
+        <h2>短信中心</h2>
+        <button id="btnSyncSim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>同步 SIM 短信</button>
       </div>
-      <div class="row">
-        <button class="secondary" id="btnPing">4G Ping</button>
-        <button class="secondary" id="btnDns">4G DNS 解析</button>
-        <button class="secondary" id="btnHttp">4G HTTP GET</button>
+      <div class="compose">
+        <label><span>收件号码</span><input id="smsTo" inputmode="tel" placeholder="如 10086"></label>
+        <label><span>短信内容</span><input id="smsText" placeholder="长短信自动分片"></label>
+        <button class="primary" id="btnSendSms"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 18-7-7 18-3-8-8-3zm8 3L21 3"/></svg>发送短信</button>
+        <div id="smsResult" role="status"></div>
       </div>
-      <pre id="toolOut" class="out">点击上方按钮通过 4G 模块执行定位或蜂窝链路诊断...</pre>
-    </div>
+      <div class="filter">
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input id="smsSearch" aria-label="搜索短信" placeholder="搜索号码、正文或验证码">
+        </label>
+        <button id="btnSearchSms">筛选</button>
+        <button id="btnMarkAllRead">全部标为已读</button>
+      </div>
+      <div id="smsList" class="sms-list"></div>
+    </section>
 
-    <div class="card">
-      <h3>实时事件流 (SSE)</h3>
-      <div id="eventList" class="event-list"></div>
+    <div class="side">
+      <section class="panel">
+        <div class="bar">
+          <h2>4G 网络诊断</h2>
+          <button id="btnLocate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0z"/><circle cx="12" cy="10" r="3"/></svg>基站定位</button>
+        </div>
+        <div class="diagnostics">
+          <input id="diagTarget" aria-label="诊断目标" value="223.5.5.5" placeholder="域名、IP 或 URL">
+          <button id="btnPing">Ping</button>
+          <button id="btnDns">DNS 解析</button>
+          <button id="btnHttp">HTTP GET</button>
+          <pre id="toolOut" class="out" aria-label="操作结果">此处显示网络诊断、短信发送和同步结果。</pre>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="bar"><h2>实时事件</h2></div>
+        <div id="eventList" class="event-list"></div>
+      </section>
     </div>
   </div>
-</section>
+</main>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -238,6 +301,61 @@ function saveApiToken(tok) {
   document.cookie = `air4g_token=${encodeURIComponent(clean)}; SameSite=Strict; Path=/`;
 }
 
+let eventStream;
+let pendingLogin;
+
+// 并发的 401 共用一次登录，验证成功后各自继续原请求。
+function showLogin() {
+  if (pendingLogin) return pendingLogin;
+  document.body.classList.add("login");
+  const password = $("loginPassword");
+  const error = $("loginError");
+  error.textContent = "";
+  password.focus();
+  pendingLogin = new Promise(resolve => {
+    $("loginForm").onsubmit = async event => {
+      event.preventDefault();
+      const token = password.value.trim();
+      error.textContent = "";
+      $("btnLogin").disabled = true;
+      try {
+        // 只读事件接口需要认证，校验通过后再保存密码。
+        const r = await fetch("/api/events?limit=1", { headers: { Authorization: `Bearer ${token}` } });
+        if (!r.ok) {
+          error.textContent = r.status === 401 ? "密码错误" : `登录失败（HTTP ${r.status}）`;
+          password.select();
+          return;
+        }
+        saveApiToken(token);
+        password.value = "";
+        $("btnLogout").hidden = false;
+        document.body.classList.remove("login");
+        pendingLogin = null;
+        resolve();
+      } catch {
+        error.textContent = "登录失败，请检查连接";
+      } finally {
+        $("btnLogin").disabled = false;
+      }
+    };
+  });
+  // 首次登录会继续初始化，已有连接则在重新登录后重载数据并重建 SSE。
+  if (eventStream) {
+    eventStream.close();
+    eventStream = null;
+    pendingLogin.then(loadConsole);
+  }
+  return pendingLogin;
+}
+
+$("btnLogout").hidden = !getApiToken() && !/(?:^|;\s*)air4g_token=[^;]/.test(document.cookie);
+$("btnLogout").onclick = () => {
+  sessionStorage.removeItem("air4g_token");
+  document.cookie = "air4g_token=; Max-Age=0; SameSite=Strict; Path=/";
+  $("btnLogout").hidden = true;
+  showLogin();
+};
+
 async function api(method, path, body) {
   const opts = { method, headers: {} };
   const tok = getApiToken();
@@ -248,11 +366,8 @@ async function api(method, path, body) {
   }
   const r = await fetch(path, opts);
   if (r.status === 401) {
-    const entered = window.prompt("需要 API Token 认证：");
-    if (entered) {
-      saveApiToken(entered);
-      return api(method, path, body);
-    }
+    await showLogin();
+    return api(method, path, body);
   }
   return await r.json();
 }
@@ -296,7 +411,7 @@ async function refreshStatus() {
     const alertBox = $("hijackAlert");
     if (rndis.route_hijack_warning && Array.isArray(rndis.route_hijack_reasons)) {
       alertBox.style.display = "block";
-      alertBox.textContent = "⚠️ 路由优先级提示: " + rndis.route_hijack_reasons.join(" ");
+      alertBox.textContent = "路由优先级提示：" + rndis.route_hijack_reasons.join(" ");
     } else {
       alertBox.style.display = "none";
     }
@@ -306,35 +421,39 @@ async function refreshStatus() {
   }
 }
 
+function timeLabel(value) {
+  const time = document.createElement("time");
+  time.dateTime = time.title = value || "";
+  time.textContent = time.dateTime.replace("T", " ").replace(/\.\d+/, "");
+  return time;
+}
+
 function renderSmsItem(m) {
   const wrap = document.createElement("div");
   wrap.className = `sms-item ${m.direction}`;
+  if (m.direction === "inbound" && !m.is_read) wrap.classList.add("unread");
   const meta = document.createElement("div");
-  meta.className = "sms-meta";
-
-  const left = document.createElement("span");
-  const dirLabel = m.direction === "inbound" ? "📥 来自" : "📤 发往";
-  left.textContent = `#${m.id} ${dirLabel} ${m.peer || "未知"} [${m.status}]` + (m.total_parts > 1 ? ` (${m.received_parts.length}/${m.total_parts}片)` : "");
-  meta.appendChild(left);
-
-  const right = document.createElement("span");
-  right.textContent = m.scts_iso || m.created_at;
-  meta.appendChild(right);
-  wrap.appendChild(meta);
+  meta.className = "meta";
+  const direction = document.createElement("span");
+  direction.className = "direction";
+  direction.textContent = m.direction === "inbound" ? "来自" : "发往";
+  const peer = document.createElement("strong");
+  peer.textContent = m.peer || "未知号码";
+  const status = document.createElement("span");
+  status.textContent = `#${m.id} · ${m.status}` + (m.total_parts > 1 ? ` (${m.received_parts.length}/${m.total_parts} 片)` : "");
+  meta.append(direction, peer, status);
 
   if (m.otp_code) {
-    const otpBadge = document.createElement("div");
+    const otpBadge = document.createElement("span");
     otpBadge.className = m.otp_verified ? "badge ok" : "badge warn";
-    otpBadge.style.display = "inline-block";
-    otpBadge.style.marginBottom = "6px";
-    otpBadge.textContent = `验证码: ${m.otp_code}` + (m.otp_verified ? "" : " (缺片候选)");
-    wrap.appendChild(otpBadge);
+    otpBadge.textContent = `验证码 ${m.otp_code}` + (m.otp_verified ? "" : "（缺片候选）");
+    meta.appendChild(otpBadge);
   }
-
+  meta.appendChild(timeLabel(m.scts_iso || m.created_at));
   const body = document.createElement("div");
   body.className = "sms-text";
   body.textContent = m.text;
-  wrap.appendChild(body);
+  wrap.append(meta, body);
   return wrap;
 }
 
@@ -349,8 +468,7 @@ async function refreshSms() {
   }
   if (!(res.items || []).length) {
     const empty = document.createElement("div");
-    empty.style.color = "var(--muted)";
-    empty.style.fontSize = "0.85rem";
+    empty.className = "empty";
     empty.textContent = "暂无短信记录";
     container.appendChild(empty);
   }
@@ -359,14 +477,12 @@ async function refreshSms() {
 function prependEvent(ev) {
   const list = $("eventList");
   const item = document.createElement("div");
-  item.className = "sms-item";
+  item.className = "event";
   const meta = document.createElement("div");
-  meta.className = "sms-meta";
-  const k = document.createElement("span");
-  k.textContent = `#${ev.id || "-"} [${ev.kind}]`;
-  const t = document.createElement("span");
-  t.textContent = ev.created_at || "";
-  meta.append(k, t);
+  meta.className = "meta";
+  const kind = document.createElement("span");
+  kind.textContent = ev.kind;
+  meta.append(kind, `#${ev.id || "-"}`, timeLabel(ev.created_at));
   const s = document.createElement("div");
   s.textContent = ev.summary || JSON.stringify(ev.payload || {});
   item.append(meta, s);
@@ -378,6 +494,9 @@ async function connectSse() {
   // 历史请求完成后再建流，读取失败时仍从当前时刻接收新事件。
   let url = "/api/events/stream";
   const res = await api("GET", "/api/events?limit=20").catch(() => null);
+  // 读取历史期间退出登录时，等下次登录后再取历史并建流。
+  if (pendingLogin) return pendingLogin.then(connectSse);
+  $("eventList").replaceChildren();
   if (res?.ok) {
     for (const ev of res.items.slice().reverse()) prependEvent(ev);
     url += `?since_id=${res.items[0]?.id ?? 0}`;
@@ -385,6 +504,7 @@ async function connectSse() {
   const tok = getApiToken();
   if (tok) saveApiToken(tok);
   const es = new EventSource(url);
+  eventStream = es;
   es.onopen = () => {
     $("sseBadge").textContent = "SSE 实时监听中";
     $("sseBadge").className = "badge ok";
@@ -409,19 +529,30 @@ async function connectSse() {
   }
 }
 
+function showSmsResult(action, r) {
+  $("toolOut").textContent = JSON.stringify(r, null, 2);
+  const line = $("smsResult");
+  const unknown = r.error?.code === "OUTCOME_UNKNOWN";
+  line.className = unknown || r.delete_errors?.length ? "badge warn" : r.ok ? "badge ok" : "badge err";
+  line.textContent = r.ok ? `${action}成功` : `${action}${unknown ? "结果未知" : "失败"}：${r.error?.message || "请查看操作结果"}`;
+  if (r.delete_errors?.length) line.textContent += `，${r.delete_errors.length} 个槽位清理失败`;
+}
+
 $("btnRefresh").onclick = () => { refreshStatus(); refreshSms(); };
 $("btnSyncSim").onclick = async () => {
-  $("toolOut").textContent = JSON.stringify(await api("POST", "/api/sms/sync"), null, 2);
+  $("smsResult").textContent = "";
+  showSmsResult("同步", await api("POST", "/api/sms/sync"));
   refreshSms(); refreshStatus();
 };
 $("btnSendSms").onclick = async () => {
+  $("smsResult").textContent = "";
   const to = $("smsTo").value.trim();
   const text = $("smsText").value;
   if (!to || !text) return;
   $("btnSendSms").disabled = true;
   try {
     const r = await api("POST", "/api/sms/send", { to, text });
-    $("toolOut").textContent = JSON.stringify(r, null, 2);
+    showSmsResult("发送", r);
     if (r.ok) $("smsText").value = "";
     refreshSms(); refreshStatus();
   } finally {
@@ -454,10 +585,13 @@ $("btnHttp").onclick = async () => {
   $("toolOut").textContent = JSON.stringify(await api("POST", "/api/net/http", { url, method: "GET" }), null, 2);
 };
 
-connectSse().catch((err) => {
-  $("sseBadge").textContent = `SSE 未连接 (${err.message})`;
-  $("sseBadge").className = "badge err";
-}).finally(() => { refreshStatus(); refreshSms(); });
+function loadConsole() {
+  connectSse().catch((err) => {
+    $("sseBadge").textContent = `SSE 未连接 (${err.message})`;
+    $("sseBadge").className = "badge err";
+  }).finally(() => { refreshStatus(); refreshSms(); });
+}
+loadConsole();
 </script>
 </body>
 </html>

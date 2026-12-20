@@ -99,8 +99,12 @@ class DaemonClient:
         if self.settings.api_token:
             env["AIR4G_API_TOKEN"] = self.settings.api_token
 
+        # 仅回环目标会自动启动。配置地址若不覆盖该目标，改为直接监听目标地址。
         parsed = urlsplit(self.base_url)
-        bind_host = parsed.hostname or self.settings.host
+        target = parsed.hostname or self.settings.host
+        host = self.settings.host.strip().strip("[]")
+        wildcard = {"127.0.0.1": "0.0.0.0", "localhost": "0.0.0.0", "::1": "::"}.get(target)
+        bind_host = host if host in (target, wildcard) else target
         bind_port = parsed.port or self.settings.port
 
         cmd = [
