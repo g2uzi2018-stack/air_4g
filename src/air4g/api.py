@@ -77,6 +77,11 @@ class RndisToggleRequest(BaseModel):
     enabled: bool
 
 
+class NetLightToggleRequest(BaseModel):
+    enabled: bool = Field(..., description="True to enable NET_STATUS LED, False to turn it off")
+    save: bool = Field(False, description="Persist profile into modem NV via AT&W")
+
+
 class MqttConnectRequest(BaseModel):
     host: str
     port: int = 1883
@@ -366,6 +371,16 @@ def create_app(
     @app.post("/api/net/rndis", dependencies=[Depends(verify_auth)])
     async def toggle_rndis(req: RndisToggleRequest, md: Air780EModem = Depends(get_modem)) -> dict[str, Any]:
         res = await md.set_rndis(req.enabled)
+        return {"ok": True, **res}
+
+    @app.get("/api/hardware/net-light", dependencies=[Depends(verify_auth)])
+    async def get_net_light(md: Air780EModem = Depends(get_modem)) -> dict[str, Any]:
+        res = await md.get_net_light()
+        return {"ok": True, **res}
+
+    @app.post("/api/hardware/net-light", dependencies=[Depends(verify_auth)])
+    async def toggle_net_light(req: NetLightToggleRequest, md: Air780EModem = Depends(get_modem)) -> dict[str, Any]:
+        res = await md.set_net_light(req.enabled, save=req.save)
         return {"ok": True, **res}
 
     # --- MQTT Endpoints ---

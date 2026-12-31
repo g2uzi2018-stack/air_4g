@@ -202,6 +202,7 @@
     </div>
     <div class="tools">
       <a href="/docs" target="_blank">OpenAPI 文档<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+      <button id="btnNetLight" type="button" disabled title="控制 NET_STATUS 网络状态指示灯（AT+CNETLIGHT），不影响硬件直连电源灯">网络灯：检测中</button>
       <button id="btnRefresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-15-3m-1 5a8 8 0 0 0 15 3"/></svg>刷新状态</button>
       <button id="btnLogout" hidden>退出登录</button>
     </div>
@@ -403,6 +404,7 @@ async function refreshStatus() {
     const rndis = s.host_rndis || {};
     setText("vRndis", s.rndis_enabled_on_modem == null ? "未知" :
       (s.rndis_enabled_on_modem ? `已开启 (${rndis.alias || "RNDIS"})` : "已关闭"));
+    syncNetLightButton(s.net_light_enabled, s.connected);
     const st = s.sms_storage || {};
     setText("vSimSlots", `SM ${st.sm_used ?? 0}/${st.sm_total ?? 60} | ME ${st.me_used ?? 0}/${st.me_total ?? 10}`);
     const db = s.db_stats || {};
@@ -518,15 +520,33 @@ async function connectSse() {
   };
   for (const evtName of ["sms.received", "sms.partial", "sms.sent", "sms.failed", "sms.unknown",
     "modem.connected", "modem.disconnected", "mqtt.connected", "mqtt.inbound", "mqtt.outbound",
-    "network.urc", "clock.nitz", "call.urc", "rndis.changed"]) {
+    "network.urc", "clock.nitz", "call.urc", "rndis.changed", "net_light.changed"]) {
     es.addEventListener(evtName, (e) => {
       try {
         prependEvent(JSON.parse(e.data));
         if (evtName.startsWith("sms.")) { refreshSms(); refreshStatus(); }
-        if (evtName.startsWith("modem.") || evtName === "rndis.changed") refreshStatus();
+        if (evtName.startsWith("modem.") || evtName === "rndis.changed" || evtName === "net_light.changed") refreshStatus();
       } catch (_) {}
     });
   }
+}
+
+let currentNetLight = null;
+function syncNetLightButton(enabled, connected) {
+  const btn = $("btnNetLight");
+  if (!btn) return;
+  if (!connected || enabled === null || enabled === undefined) {
+    currentNetLight = null;
+    btn.disabled = true;
+    btn.textContent = "网络灯：未知";
+    return;
+  }
+  currentNetLight = Boolean(enabled);
+  btn.disabled = false;
+  btn.textContent = currentNetLight ? "网络灯：开启" : "网络灯：关闭";
+  btn.title = currentNetLight
+    ? "点击关闭 NET_STATUS 网络灯（AT+CNETLIGHT=0）"
+    : "点击开启 NET_STATUS 网络灯（AT+CNETLIGHT=1）以排查信号";
 }
 
 function showSmsResult(action, r) {
@@ -538,6 +558,23 @@ function showSmsResult(action, r) {
   if (r.delete_errors?.length) line.textContent += `，${r.delete_errors.length} 个槽位清理失败`;
 }
 
+$("btnNetLight").onclick = async () => {
+  if (currentNetLight === null) return;
+  const next = !currentNetLight;
+  const btn = $("btnNetLight");
+  btn.disabled = true;
+  try {
+    const r = await api("POST", "/api/hardware/net-light", { enabled: next, save: true });
+    $("toolOut").textContent = JSON.stringify(r, null, 2);
+    if (r.ok) {
+      syncNetLightButton(r.net_light_enabled, true);
+    } else {
+      syncNetLightButton(currentNetLight, true);
+    }
+  } finally {
+    if (currentNetLight !== null) btn.disabled = false;
+  }
+};
 $("btnRefresh").onclick = () => { refreshStatus(); refreshSms(); };
 $("btnSyncSim").onclick = async () => {
   $("smsResult").textContent = "";

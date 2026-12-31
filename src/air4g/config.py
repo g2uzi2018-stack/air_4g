@@ -29,6 +29,17 @@ def _default_data_dir() -> Path:
     return Path.home() / ".air4g"
 
 
+def _default_net_light_mode() -> str:
+    raw = os.environ.get("AIR4G_NET_LIGHT", "off").strip().lower()
+    if raw in ("", "0", "false", "no", "off"):
+        return "off"
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("keep", "auto", "preserve"):
+        return "keep"
+    return "off"
+
+
 def _default_hardware_lock_path() -> Path:
     env_lock = os.environ.get("AIR4G_HARDWARE_LOCK")
     if env_lock:
@@ -50,6 +61,7 @@ class Settings:
     keep_sms_on_sim: bool = field(
         default_factory=lambda: os.environ.get("AIR4G_KEEP_SMS_ON_SIM", "").lower() in ("1", "true", "yes")
     )
+    net_light_mode: str = field(default_factory=_default_net_light_mode)
     harvest_interval_sec: float = field(
         default_factory=lambda: float(os.environ.get("AIR4G_HARVEST_INTERVAL", "45.0"))
     )

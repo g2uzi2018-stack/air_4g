@@ -27,7 +27,7 @@
 | **RNDIS 网卡管理** | 查询宿主 Windows RNDIS 网卡 IPv4/IPv6/网关、**自动检测默认路由抢占风险**、动态开关 RNDIS | `MI_00` WMI/NetAdapter 探测 + `AT+RNDISCALL=1/0` |
 | **4G MQTT 客户端** | 片上受控 MQTT 会话（连接、订阅、发布、二进制安全 `+MSUB` 下行消息入库） | `AT+MCONFIG`, `AT+MIPSTART`, `AT+MCONNECT`, `AT+MSUB`, `AT+MPUB` |
 | **片上 Flash 沙箱** | 模组内置 ~228KB Flash 读写删（严格限制于根目录 `ai_*` 前缀，硬隔离保护 `.nvm` 射频校准文件） | `AT+FSMEM`, `AT+FSLS`, `AT+FSCREATE`, `AT+FSWRITE`, `AT+FSFLSIZE`, `AT+FSREAD`, `AT+FSDEL` |
-| **事件与诊断** | SQLite `modem_events` 业务事件、SSE 断点续传、只读白名单 AT 诊断。最近 200 条 AT 审计仅保存在内存中 | `/api/events/stream`, `POST /api/at`, `GET /api/at/audit` |
+| **事件与诊断** | SQLite `modem_events` 业务事件、SSE 断点续传、只读白名单 AT 诊断、`NET_STATUS` 网络状态指示灯开关（`AT+CNETLIGHT=0/1`，不影响硬件直连电源灯） | `/api/events/stream`, `POST /api/at`, `GET /api/at/audit`, `GET/POST /api/hardware/net-light` |
 
 ---
 
@@ -79,6 +79,7 @@ setx AIR4G_API_TOKEN "<你的密码>"
 | `AIR4G_BASE_URL` | 指定客户端连接地址，`air4g --base-url ...` 优先于该变量。自动启动时沿用连接地址中指定的端口 |
 | `AIR4G_API_TOKEN` | 默认未设置。启用后用作网页登录密码，客户端通过 Bearer 头认证，SSE 使用 `SameSite=Strict` Cookie |
 | `AIR4G_KEEP_SMS_ON_SIM` | 默认关闭，设为 `1`、`true` 或 `yes` 后仍入库，但不自动删除 `SM` 和 `ME` 的记录 |
+| `AIR4G_NET_LIGHT` | 启动/重连时的 `NET_STATUS` 网络指示灯策略：`off`（默认，下发 `AT+CNETLIGHT=0`）、`on`（开启）、`keep`（保持当前状态仅查询）。硬件直连电源灯（PWR）不受软件控制 |
 | `AIR4G_HARVEST_INTERVAL`、`AIR4G_MULTIPART_TIMEOUT`、`AIR4G_MULTIPART_WINDOW` | 周期扫描间隔、缺片转为可见的等待时间、允许补片的时间窗口，单位秒，分别默认 45、45、600。后台约每 5 秒或收到通知时检查 |
 
 SSE 首次连接默认只收新事件，`/api/events/stream?since_id=0` 从头回放。重连时取 `Last-Event-ID` 和 `since_id` 中较大的值，返回该 ID 之后的事件。可见的截断或缺片收件使用 `sms.partial`，完整收件使用 `sms.received`。分片归属冲突时不会给出已验证的验证码。

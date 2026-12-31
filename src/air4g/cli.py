@@ -388,6 +388,27 @@ def safe_at(ctx: click.Context, command: str, as_json: bool) -> None:
     _run_client_call(as_json, lambda: client.request("POST", "/api/at", json_body={"command": command}))
 
 
+@cli.command("net-light")
+@click.argument("state", type=click.Choice(["status", "on", "off"]), default="status")
+@click.option("--save", is_flag=True, help="Persist profile to modem NV via AT&W when toggling.")
+@click.option("--json", "as_json", is_flag=True)
+@click.pass_context
+def net_light(ctx: click.Context, state: str, save: bool, as_json: bool) -> None:
+    """Query or toggle the Air780E NET_STATUS LED (AT+CNETLIGHT)."""
+    client: DaemonClient = ctx.obj["client"]
+    if state == "status":
+        _run_client_call(as_json, lambda: client.request("GET", "/api/hardware/net-light"))
+    else:
+        _run_client_call(
+            as_json,
+            lambda: client.request(
+                "POST",
+                "/api/hardware/net-light",
+                json_body={"enabled": state == "on", "save": save},
+            ),
+        )
+
+
 def main() -> None:
     cli()
 

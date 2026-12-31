@@ -29,6 +29,8 @@ class SimulatedAir780E:
         self.sm_slots: dict[int, str] = {}
         self.me_slots: dict[int, str] = {}
         self.fs_files: dict[str, bytes] = {"cemmcomminfo.nvm": b"secret_cal", "plat_config": b"cfg"}
+        self.net_light_enabled = 1
+        self.nv_saved_count = 0
         self.awaiting_mode: str | None = None
         self.awaiting_fs_name: str = ""
         self.command_history: list[str] = []
@@ -135,6 +137,16 @@ class SimulatedAir780E:
             tr.feed(b"\r\n+ECFREQ: 1,1301\r\n\r\nOK\r\n")
         elif up == "AT+RNDISCALL?":
             tr.feed(b"\r\n+RNDISCALL:1\r\n\r\nOK\r\n")
+        elif up == "AT+CNETLIGHT?":
+            tr.feed(f"\r\n+CNETLIGHT:{self.net_light_enabled}\r\n\r\nOK\r\n".encode())
+        elif up in ("AT+CNETLIGHT=0", "AT+CNETLIGHT=1"):
+            self.net_light_enabled = int(up.split("=")[1])
+            tr.feed(b"\r\nOK\r\n")
+        elif up == "AT+SLEDS?":
+            tr.feed(b"\r\n+SLEDS:1,200,1800\r\n+SLEDS:2,1800,200\r\n+SLEDS:3,125,125\r\n\r\nOK\r\n")
+        elif up == "AT&W":
+            self.nv_saved_count += 1
+            tr.feed(b"\r\nOK\r\n")
         elif up == "AT+CGCONTRDP":
             tr.feed(
                 b'\r\n+CGCONTRDP: 1,5,"cmnet","100.64.10.25","100.64.10.25","112.4.1.36","112.4.12.200"\r\n'
@@ -274,6 +286,33 @@ def test_modem_storage_and_mqtt_events_without_http(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_net_light_keep_mode_does_not_mutate_led(tmp_path: Path) -> None:
+    async def run() -> None:
+        sim = SimulatedAir780E()
+        sim.net_light_enabled = 1
+        cfg = Settings(
+            data_dir=tmp_path / "data_keep",
+            hardware_lock_path=tmp_path / "hw_keep.lock",
+            net_light_mode="keep",
+            allow_test_hosts=True,
+        )
+        store = StateStore(cfg.db_path)
+        modem = Air780EModem(cfg, store, transport_factory=lambda: ("COM_TEST", sim.transport))
+        try:
+            await modem.start()
+            assert "AT+CNETLIGHT=0" not in sim.command_history
+            assert "AT+CNETLIGHT=1" not in sim.command_history
+            assert modem._net_light_enabled is True
+            status = await modem.get_status(include_host_rndis=False)
+            assert status["net_light_enabled"] is True
+            assert status["net_light_default_mode"] == "keep"
+        finally:
+            await modem.stop()
+            store.close()
+
+    asyncio.run(run())
+
+
 def test_full_gateway_rest_mcp_harvest_wait_and_sandboxes(tmp_path: Path) -> None:
     async def run() -> None:
         sim = SimulatedAir780E()
@@ -348,11 +387,44 @@ def test_full_gateway_rest_mcp_harvest_wait_and_sandboxes(tmp_path: Path) -> Non
                 r_rd = (await ac.get("/api/fs/ai_state.json")).json()
                 assert r_rd["content"] == '{"k":1}'
 
-                # 6. Read-only AT whitelist: allow AT+CSQ, block mutating AT+CNMI / AT+SETUSB
+                # 6. Read-only AT whitelist: allow AT+CSQ, AT+CNETLIGHT?, AT+SLEDS?; block mutating AT+CNMI / AT+CNETLIGHT=0
                 at_ok = (await ac.post("/api/at", json={"command": "AT+CSQ"})).json()
                 assert at_ok["ok"] is True
+                at_nl_q = (await ac.post("/api/at", json={"command": "AT+CNETLIGHT?"})).json()
+                assert at_nl_q["ok"] is True
+                at_sleds = (await ac.post("/api/at", json={"command": "AT+SLEDS?"})).json()
+                assert at_sleds["ok"] is True
                 at_bad = await ac.post("/api/at", json={"command": "AT+CNMI=1,2,0,0,0"})
                 assert at_bad.status_code == 403
+                at_nl_bad = await ac.post("/api/at", json={"command": "AT+CNETLIGHT=0"})
+                assert at_nl_bad.status_code == 403
+
+                # 6b. NET_STATUS LED auto-off at startup + REST/MCP toggle & AT&W persistence
+                assert "AT+CNETLIGHT=0" in sim.command_history
+                assert sim.net_light_enabled == 0
+                nl_status = (await ac.get("/api/hardware/net-light")).json()
+                assert nl_status["ok"] is True
+                assert nl_status["net_light_enabled"] is False
+                assert len(nl_status["leds_timing"]) == 3
+                nl_on = (await ac.post("/api/hardware/net-light", json={"enabled": True, "save": False})).json()
+                assert nl_on["ok"] is True and nl_on["net_light_enabled"] is True and nl_on["saved"] is False
+                assert sim.net_light_enabled == 1
+                nl_off_rpc = (
+                    await ac.post(
+                        "/mcp",
+                        json={
+                            "jsonrpc": "2.0",
+                            "id": 90,
+                            "method": "tools/call",
+                            "params": {"name": "set_net_light", "arguments": {"enabled": False, "save": True}},
+                        },
+                    )
+                ).json()
+                assert nl_off_rpc["result"]["isError"] is False
+                assert nl_off_rpc["result"]["structuredContent"]["net_light_enabled"] is False
+                assert nl_off_rpc["result"]["structuredContent"]["saved"] is True
+                assert sim.net_light_enabled == 0
+                assert sim.nv_saved_count >= 1
 
                 # 7. MCP Streamable HTTP JSON-RPC endpoint (`POST /mcp`)
                 init_rpc = (
@@ -449,6 +521,33 @@ def test_full_gateway_rest_mcp_harvest_wait_and_sandboxes(tmp_path: Path) -> Non
                 assert w_mp["ok"] is True
                 assert w_mp["sms"]["complete"] is True
                 assert w_mp["sms"]["otp_code"] == "314159"
+        finally:
+            await modem.stop()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_net_light_keep_mode_does_not_mutate_led(tmp_path: Path) -> None:
+    async def run() -> None:
+        sim = SimulatedAir780E()
+        sim.net_light_enabled = 1
+        cfg = Settings(
+            data_dir=tmp_path / "data_keep",
+            hardware_lock_path=tmp_path / "hw_keep.lock",
+            net_light_mode="keep",
+            allow_test_hosts=True,
+        )
+        store = StateStore(cfg.db_path)
+        modem = Air780EModem(cfg, store, transport_factory=lambda: ("COM_TEST", sim.transport))
+        try:
+            await modem.start()
+            assert "AT+CNETLIGHT=0" not in sim.command_history
+            assert "AT+CNETLIGHT=1" not in sim.command_history
+            assert modem._net_light_enabled is True
+            status = await modem.get_status(include_host_rndis=False)
+            assert status["net_light_enabled"] is True
+            assert status["net_light_default_mode"] == "keep"
         finally:
             await modem.stop()
             store.close()

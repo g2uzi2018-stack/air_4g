@@ -198,6 +198,22 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "set_net_light",
+        "description": (
+            "Enable or disable the Air780E NET_STATUS indicator LED (AT+CNETLIGHT=1/0). "
+            "Optionally saves profile via AT&W. Does not affect hard-wired PWR LED."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "save": {"type": "boolean", "default": False},
+            },
+            "required": ["enabled"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "mqtt_action",
         "description": "Control the on-module 4G MQTT client session (connect, subscribe, publish, messages, disconnect).",
         "inputSchema": {
@@ -445,6 +461,14 @@ class McpDispatcher:
         if name == "set_rndis":
             return self._unwrap_response(
                 await self._http.post("/api/net/rndis", json={"enabled": args["enabled"]}, timeout=15.0)
+            )
+        if name == "set_net_light":
+            return self._unwrap_response(
+                await self._http.post(
+                    "/api/hardware/net-light",
+                    json={"enabled": args["enabled"], "save": bool(args.get("save", False))},
+                    timeout=15.0,
+                )
             )
         if name == "mqtt_action":
             act = args.get("action")

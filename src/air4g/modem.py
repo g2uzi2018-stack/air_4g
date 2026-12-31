@@ -83,6 +83,8 @@ SAFE_READONLY_AT_WHITELIST: frozenset[str] = frozenset(
         "AT+MQTTSTATU",
         "AT+CDNSCFG?",
         "AT+CNTP?",
+        "AT+CNETLIGHT?",
+        "AT+SLEDS?",
         "AT+FSMEM",
         "AT+CFUN?",
         "AT+CMEE?",
@@ -197,6 +199,7 @@ class Air780EModem:
         self._last_harvest_at: str | None = None
         self._last_harvest_epoch: float = 0.0
         self._udh_ref_counter: int = int(time.time()) & 0xFF
+        self._net_light_enabled: bool | None = None
         self._mqtt_state: dict[str, Any] = {"connected": False, "host": None, "port": None, "topics": []}
 
         if transport_factory is None:
@@ -317,6 +320,7 @@ class Air780EModem:
                     await self.channel.execute("AT+FSREADHEAD=1", timeout=2.0)
                 except Exception:
                     pass
+                await self._apply_net_light_policy_locked()
 
                 cgmi = await self._query_single_value("AT+CGMI", "+CGMI:")
                 cgmm = await self._query_single_value("AT+CGMM", "+CGMM:")
@@ -380,6 +384,19 @@ class Air780EModem:
                 self._initialized = False
                 await self.channel.close()
                 raise
+
+    async def _apply_net_light_policy_locked(self) -> None:
+        """Apply startup NET_STATUS LED policy (AIR4G_NET_LIGHT=off|on|keep; default off)."""
+        mode = (self.settings.net_light_mode or "off").strip().lower()
+        try:
+            if mode in ("off", "on"):
+                target = 0 if mode == "off" else 1
+                await self.channel.execute(f"AT+CNETLIGHT={target}", timeout=2.0)
+            raw = await self._safe_query("AT+CNETLIGHT?", "+CNETLIGHT:")
+            parsed = self._parse_cnetlight(raw)
+            self._net_light_enabled = parsed
+        except Exception as exc:
+            logger.warning("Failed to apply NET_STATUS LED policy (%s): %s", mode, exc)
 
     async def _configure_and_verify_sms_policy_locked(self) -> None:
         await self.channel.execute("AT+CMGF=0", timeout=2.0)
@@ -793,6 +810,17 @@ class Air780EModem:
                     "verified": True,
                     "reason": "USB MI_00 RNDIS Ethernet adapter (AT+RNDISCALL) providing direct IPv4/IPv6 cellular routing.",
                 },
+                "net_light_control": {
+                    "supported": True,
+                    "available": online,
+                    "verified": True,
+                    "command": "AT+CNETLIGHT",
+                    "default_mode": self.settings.net_light_mode,
+                    "reason": (
+                        "Controls software-managed NET_STATUS LED via AT+CNETLIGHT=0/1 "
+                        "(optional AT&W save). Does not affect hard-wired PWR LED."
+                    ),
+                },
                 "serving_cell_telemetry": {
                     "supported": True,
                     "available": online,
@@ -891,7 +919,11 @@ class Air780EModem:
             band_raw = await self._safe_query("AT+ECBAND?", "+ECBAND:")
             freq_raw = await self._safe_query("AT+ECFREQ?", "+ECFREQ:")
             rndis_at = await self._safe_query("AT+RNDISCALL?", "+RNDISCALL:")
+            net_light_raw = await self._safe_query("AT+CNETLIGHT?", "+CNETLIGHT:")
             contrdp_lines = await self._safe_lines("AT+CGCONTRDP")
+        net_light_enabled = self._parse_cnetlight(net_light_raw)
+        if net_light_enabled is not None:
+            self._net_light_enabled = net_light_enabled
 
         return {
             "connected": self.ready,
@@ -904,6 +936,8 @@ class Air780EModem:
             "serving_cell": self._parse_ecbcinfo(bc_raw, band_raw, freq_raw),
             "pdp_context": self._parse_cgcontrdp(contrdp_lines),
             "rndis_enabled_on_modem": rndis_at.strip() == "1" if rndis_at else None,
+            "net_light_enabled": net_light_enabled,
+            "net_light_default_mode": self.settings.net_light_mode,
             "host_rndis": rndis_host,
             "sms_policy": {
                 "verified": self._sms_policy_verified,
@@ -1187,6 +1221,54 @@ class Air780EModem:
             cur = await self._safe_query("AT+RNDISCALL?", "+RNDISCALL:")
         self._emit_store_event("rndis.changed", f"RNDIS 网卡已切换为 {'开启' if enabled else '关闭'}", {"enabled": enabled})
         return {"rndis_enabled": cur.strip() == "1"}
+
+    async def get_net_light(self) -> dict[str, Any]:
+        """Read current Air780E NET_STATUS LED state (AT+CNETLIGHT?) and blink profile (AT+SLEDS?)."""
+        async with self._op_lock:
+            self._ensure_ready_locked()
+            raw = await self._safe_query("AT+CNETLIGHT?", "+CNETLIGHT:")
+            sleds_lines = await self._safe_lines("AT+SLEDS?")
+        enabled = self._parse_cnetlight(raw)
+        if enabled is not None:
+            self._net_light_enabled = enabled
+        return {
+            "net_light_enabled": enabled,
+            "default_mode": self.settings.net_light_mode,
+            "raw": f"+CNETLIGHT:{raw}" if raw else "",
+            "leds_timing": [ln for ln in sleds_lines if ln.upper().startswith("+SLEDS:")],
+        }
+
+    async def set_net_light(self, enabled: bool, *, save: bool = False) -> dict[str, Any]:
+        """Toggle Air780E NET_STATUS indicator LED via AT+CNETLIGHT=0/1 and optionally persist with AT&W."""
+        val = 1 if enabled else 0
+        async with self._op_lock:
+            self._ensure_ready_locked()
+            await self.channel.execute(f"AT+CNETLIGHT={val}", timeout=3.0)
+            saved = False
+            if save:
+                await self.channel.execute("AT&W", timeout=3.0)
+                saved = True
+            cur = await self._safe_query("AT+CNETLIGHT?", "+CNETLIGHT:")
+        actual = self._parse_cnetlight(cur)
+        if actual is None:
+            raise Air4GError(
+                ErrorCode.AT_ERROR,
+                f"Failed to verify AT+CNETLIGHT state after setting {val}: {cur!r}",
+                modem_response=cur,
+            )
+        self._net_light_enabled = actual
+        suffix = "（已通过 AT&W 保存）" if saved else ""
+        self._emit_store_event(
+            "net_light.changed",
+            f"网络状态指示灯已{'开启' if actual else '关闭'}{suffix}",
+            {"enabled": actual, "saved": saved},
+        )
+        return {
+            "net_light_enabled": actual,
+            "saved": saved,
+            "default_mode": self.settings.net_light_mode,
+            "raw": f"+CNETLIGHT:{cur}",
+        }
 
     # --- Controlled Single-Session MQTT over 4G ---
 
@@ -1592,6 +1674,13 @@ class Air780EModem:
             5: "registered_roaming",
         }
         return {"code": stat, "state": names.get(stat, "unknown"), "registered": stat in (1, 5)}
+
+    @staticmethod
+    def _parse_cnetlight(raw: str) -> bool | None:
+        m = re.search(r"([01])", raw.strip())
+        if not m:
+            return None
+        return m.group(1) == "1"
 
     @staticmethod
     def _parse_cgcontrdp(lines: list[str]) -> dict[str, Any]:
